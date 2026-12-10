@@ -233,6 +233,7 @@ def main() -> None:
                 "gt_stage_id": int(gt_stage[frame_idx]),
                 "pred_stage": pred_stage,
                 "prompt": result.get("prompt"),
+                "instruction": result.get("instruction"),
             })
             rendered_b64 = (result.get("rendered_images") or {}).get("global") or result.get("rendered_image")
             if rendered_b64:

@@ -25,7 +25,7 @@ from runtime.frame_pipeline import get_current_frame_index, prepare_frame, run_f
 from runtime.render_img_output import save_render_images
 from runtime.session_state import get_task_state
 from common.step_profiler import PROFILER
-from task.operations import current_visual_target
+from task.operations import current_visual_target, resolve_policy_instruction
 from intent.attention import resolve_model_input_resolution, resolve_output_resolution
 from pattern.runtime.predictor import OnlineStagePredictor, StagePrediction, build_stage_predictor
 from pattern.runtime.manipulation_pattern_router import ManipulationPatternRouter
@@ -51,6 +51,7 @@ class StageAwareStepResult:
     rendered_images: dict[CameraName, Image.Image]
     decision: StageDecision
     prompt: str
+    instruction: str
     tracker_valid: dict[CameraName, bool]
     semantic_grounding: dict[CameraName, dict[str, Any] | None]
     frame_idx: int
@@ -181,6 +182,7 @@ def run_stage_aware_frame_pipeline(
                 rendered_images=dict(images),
                 decision=completed_decision,
                 prompt="",
+                instruction="",
                 tracker_valid=_runtime.tracker_manager.valid_flags(),
                 semantic_grounding={camera: None for camera in ALL_CAMERAS},
                 frame_idx=frame_idx,
@@ -246,11 +248,16 @@ def run_stage_aware_frame_pipeline(
         task_instruction=task_instruction,
         config=_runtime.config,
     )
+    instruction = resolve_policy_instruction(
+        stage_name=decision.confirmed_stage,
+        task_state=task_state,
+        config=_runtime.config,
+    )
     confirmed_progress = decision.progress
     progress_text = "n/a" if confirmed_progress is None else f"{confirmed_progress:.3f}"
     print(
         f"stage={decision.confirmed_stage} (id={decision.stage_id}) "
-        f"progress={progress_text} | prompt={prompt!r}",
+        f"progress={progress_text} | prompt={prompt!r} | instruction={instruction!r}",
         flush=True,
     )
     subtask_metadata = {
@@ -356,6 +363,7 @@ def run_stage_aware_frame_pipeline(
         rendered_images=rendered,
         decision=decision,
         prompt=prompt,
+        instruction=instruction,
         tracker_valid=_runtime.tracker_manager.valid_flags(),
         semantic_grounding=semantic_grounding,
         frame_idx=frame_idx,

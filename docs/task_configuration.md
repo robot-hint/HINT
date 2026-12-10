@@ -16,6 +16,8 @@ Copy [`configs/tasks/_template.yaml`](../configs/tasks/_template.yaml) to
    concrete `ground_prompt`.
 3. `context`: how the episode plan is built (`detected`, `word_chars`, or `fixed`).
 4. `recognition` / `classify`: keep category names aligned with `context.place_by`.
+   `commitment.policy_free` / `policy_contact` are the per-timestep policy
+   sentences (`pick up the {label}`, `place {label} to the {placement}`).
 
 The filename and `name` should agree. Files beginning with `_` are not discovered.
 `extends: fruit_vegetable` inherits that YAML; nested maps merge, lists such as

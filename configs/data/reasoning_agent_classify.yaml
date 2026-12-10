@@ -37,8 +37,8 @@ grounding:
     max_new_tokens: 64
     output_mode: json
     board_pad: 6
-  box_threshold: 0.22
-  text_threshold: 0.18
+  box_threshold: 0.15
+  text_threshold: 0.12
   max_box_area_ratio: 0.5
   keep_top_k: 3
   verify_wrist_target: true

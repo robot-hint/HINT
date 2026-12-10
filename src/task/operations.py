@@ -9,6 +9,7 @@ from PIL import Image
 from common.vision.bbox import bbox_to_int
 from common.vision.crop import crop_xyxy
 from common.task_types import TargetObject, PlacementCandidate, TaskState
+from task.types import DEFAULT_POLICY_CONTACT_PHRASE, DEFAULT_POLICY_FREE_PHRASE
 
 
 def recognize_task_objects(
@@ -93,6 +94,70 @@ def current_visual_target(task_state: TaskState, stage_name: str | None = None) 
         if placement:
             return placement.replace("_", " ")
     return current_target_label(task_state)
+
+
+def format_policy_instruction(
+    *,
+    stage_name: str,
+    label: str,
+    placement: str = "",
+    category: str = "",
+    policy_free: str = DEFAULT_POLICY_FREE_PHRASE,
+    policy_contact: str = DEFAULT_POLICY_CONTACT_PHRASE,
+) -> str:
+    """Build the pick/place sentence the policy should see for this stage.
+
+    Free: ``pick up the apple``. Contact: ``place apple to the pink basket``.
+    """
+    from task.base import action_pattern_group
+
+    fields = {
+        "label": label,
+        "category": category,
+        "placement": placement.replace("_", " ") if placement else "",
+    }
+    group = action_pattern_group(stage_name)
+    if group == "contact":
+        needs_placement = "{placement}" in policy_contact
+        if fields["placement"] or not needs_placement:
+            text = " ".join(policy_contact.format(**fields).split())
+            if text:
+                return text
+    if not label:
+        return ""
+    return " ".join(policy_free.format(**fields).split())
+
+
+def resolve_policy_instruction(
+    *,
+    stage_name: str,
+    task_state: TaskState | None,
+    config: dict[str, Any] | None = None,
+) -> str:
+    """Policy instruction for the active subtask under ``stage_name``."""
+    if task_state is None:
+        return ""
+    from task import get_task_handler
+    from task.base import without_spatial_modifiers
+    from task.spec import load_task_spec
+
+    handler = get_task_handler(getattr(task_state, "task_name", None), config)
+    layout = handler.build_scene_layout(config or {}, task_context=task_state.task_context)
+    instruction = format_policy_instruction(
+        stage_name=stage_name,
+        label=current_target_label(task_state),
+        placement=current_target_placement_label(task_state),
+        category=current_target_category(task_state),
+        policy_free=layout.policy_free_phrase,
+        policy_contact=layout.policy_contact_phrase,
+    )
+    try:
+        strip_stages = load_task_spec(task_state.task_name).strip_spatial_on_stages
+    except Exception:
+        strip_stages = ()
+    if stage_name in strip_stages:
+        instruction = without_spatial_modifiers(instruction)
+    return instruction
 
 
 def target_count(task_state: TaskState) -> int:

@@ -74,6 +74,13 @@ class StepResponse(BaseModel):
     )
     stage: str | None = None
     prompt: str | None = None
+    instruction: str | None = Field(
+        default=None,
+        description=(
+            "Active subtask sentence for the policy, e.g. 'pick up the apple' "
+            "or 'place apple to the pink basket'. Aligns with LeRobot task text."
+        ),
+    )
     tracker_valid: dict[str, bool] | None = None
     frame_id: int | None = None
     semantic_grounding: dict[str, SemanticGroundingResponse | None] | None = None
@@ -340,6 +347,7 @@ def step_route(
             rendered_images=rendered_images,
             stage=result.decision.confirmed_stage,
             prompt=result.prompt,
+            instruction=result.instruction or None,
             tracker_valid=result.tracker_valid,
             frame_id=frame_id,
             semantic_grounding=result.semantic_grounding,

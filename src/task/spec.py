@@ -26,6 +26,8 @@ from task.behaviors import PreciseGroundSpec, ReadFromSpec
 from task.types import (
     DEFAULT_CONTACT_TARGET_PHRASE,
     DEFAULT_FREE_TARGET_PHRASE,
+    DEFAULT_POLICY_CONTACT_PHRASE,
+    DEFAULT_POLICY_FREE_PHRASE,
     SceneLayout,
     SceneObject,
     SubtaskPlan,
@@ -89,7 +91,9 @@ _SCENE_OBJECT_KEYS = frozenset(
 )
 _CONTEXT_KEYS = frozenset({"source", "order", "order_config_key", "place_by", "steps"})
 _CONTEXT_SOURCES = frozenset({"detected", "word_chars", "fixed"})
-_COMMITMENT_KEYS = frozenset({"free", "contact", "strip_spatial_on"})
+_COMMITMENT_KEYS = frozenset(
+    {"free", "contact", "strip_spatial_on", "policy_free", "policy_contact"}
+)
 _RECOGNITION_KEYS = frozenset(
     {
         "landmark",
@@ -628,6 +632,8 @@ class TaskSpec:
     subtasks: SubtaskPlan = field(default_factory=SubtaskPlan)
     free_target_phrase: str = DEFAULT_FREE_TARGET_PHRASE
     contact_target_phrase: str = DEFAULT_CONTACT_TARGET_PHRASE
+    policy_free_phrase: str = DEFAULT_POLICY_FREE_PHRASE
+    policy_contact_phrase: str = DEFAULT_POLICY_CONTACT_PHRASE
     strip_spatial_on_stages: tuple[str, ...] = ()
     settings: dict[str, Any] = field(default_factory=dict)
     instruction: str = ""
@@ -941,6 +947,8 @@ class TaskSpec:
             or self.placement_resolver(subtasks.placement_by_category),
             free_target_phrase=self.free_target_phrase,
             contact_target_phrase=self.contact_target_phrase,
+            policy_free_phrase=self.policy_free_phrase,
+            policy_contact_phrase=self.policy_contact_phrase,
             classify=dict(self.classify),
         )
 
@@ -1627,6 +1635,8 @@ def spec_from_payload(payload: Mapping[str, Any]) -> TaskSpec:
         subtasks=_build_subtask_plan(context_section),
         free_target_phrase=commitment.get("free") or DEFAULT_FREE_TARGET_PHRASE,
         contact_target_phrase=commitment.get("contact") or DEFAULT_CONTACT_TARGET_PHRASE,
+        policy_free_phrase=commitment.get("policy_free") or DEFAULT_POLICY_FREE_PHRASE,
+        policy_contact_phrase=commitment.get("policy_contact") or DEFAULT_POLICY_CONTACT_PHRASE,
         strip_spatial_on_stages=_tuple_of_str(commitment.get("strip_spatial_on")),
         settings=dict(payload.get("settings") or {}),
         instruction=instruction,

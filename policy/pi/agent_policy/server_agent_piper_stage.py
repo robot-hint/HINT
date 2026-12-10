@@ -390,6 +390,7 @@ class VLMClient:
         self.last_semantic_grounding: dict | None = None
         self.last_frame_id: int | None = None
         self.last_semantic_intent: str | None = None
+        self.last_instruction: str | None = None
 
     def _encode_image(self, image: np.ndarray) -> bytes:
         bgr = cv2.cvtColor(image, cv2.COLOR_RGB2BGR)
@@ -473,6 +474,9 @@ class VLMClient:
         self.last_semantic_grounding = result.get("semantic_grounding")
         self.last_frame_id = result.get("frame_id")
         self.last_semantic_intent = result.get("semantic_intent_injection")
+        self.last_instruction = (
+            str(result.get("instruction") or result.get("prompt") or "").strip() or None
+        )
 
         rendered_images = result.get("rendered_images")
         if rendered_images:
@@ -696,6 +700,7 @@ def main(args: Args):
                     rendered = {}
                     vlm_client.last_semantic_grounding = None
                     vlm_client.last_frame_id = None
+                    vlm_client.last_instruction = None
 
                 rendered_global = rendered.get("global")
                 rendered_left = rendered.get("left_wrist")
@@ -712,6 +717,8 @@ def main(args: Args):
                 policy_left = _policy_image(rendered_left, left_image, use_rendered)
                 policy_right = _policy_image(rendered_right, right_image, use_rendered)
 
+                policy_prompt = vlm_client.last_instruction or episode_prompt
+
                 # ── Build openpi observation for pi05 ──
                 if native_mode:
                     openpi_obs = {
@@ -719,14 +726,14 @@ def main(args: Args):
                         "observation/left_wrist": policy_left,
                         "observation/right_wrist": policy_right,
                         "observation/state": joint_state_14d,
-                        "prompt": episode_prompt,
+                        "prompt": policy_prompt,
                     }
                 else:
                     views["camera_front"] = policy_global
                     views["camera_left"] = policy_left
                     views["camera_right"] = policy_right
                     openpi_obs, _ = _client_to_openpi(obs, episode_prompt)
-                    openpi_obs["prompt"] = episode_prompt
+                    openpi_obs["prompt"] = policy_prompt
 
                 if attention_enabled:
                     semantic_grounding = (
@@ -736,7 +743,10 @@ def main(args: Args):
                     )
                     openpi_obs["semantic_grounding"] = semantic_grounding or {}
 
-                print(f"  [frame={frame_count}]", flush=True)
+                print(
+                    f"  [frame={frame_count}] instruction={policy_prompt!r}",
+                    flush=True,
+                )
 
                 # ── pi05 inference ──
                 with infer_lock:

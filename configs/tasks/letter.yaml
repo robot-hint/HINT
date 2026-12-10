@@ -43,6 +43,8 @@ context:
 commitment:
   free: "the {label} letter block"
   contact: the target placement area
+  policy_free: "pick up the {label} letter block"
+  policy_contact: "place {label} to the target placement area"
 
 tracking:
   known_bbox_seeds:

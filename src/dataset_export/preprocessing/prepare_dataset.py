@@ -67,6 +67,12 @@ from dataset_export.lerobot_metadata import (
     validate_common_dataset_files,
 )
 from dataset_export.task_context import DatasetTaskContextProvider, TaskContextError
+from dataset_export.tools.annotate_prompt_to_lerobot import (
+    FrameTaskWriter,
+    carry_forward_instructions,
+    frame_instruction_sidecar_path,
+    write_frame_instruction_sidecar,
+)
 from intent.highlighting import MaskRenderConfig, render_mask_overlay
 from perception.semantic_grounder.dino import DinoClient
 from pattern.runtime.predictor import OnlineStagePredictor, build_stage_predictor
@@ -88,10 +94,11 @@ from intent.attention import (
     resolve_model_input_resolution,
     resolve_output_resolution,
 )
-from task.operations import plan_next_target
 from task.operations import (
     current_target_label,
     is_task_complete,
+    plan_next_target,
+    resolve_policy_instruction,
     resolve_target_block,
     resolve_target_placement,
     summarize_target,
@@ -1096,6 +1103,7 @@ def process_stage_aware_episode(
     skip_stage_render = skipped_stages(config)
 
     global_rendered: list[Image.Image] = []
+    frame_instructions: list[str] = []
     segments: dict[str, list[WristTrackSegment]] = {camera: [] for camera in tracked_cameras}
     open_segment: dict[str, WristTrackSegment | None] = {camera: None for camera in tracked_cameras}
     stage_switch_count = 0
@@ -1153,6 +1161,13 @@ def process_stage_aware_episode(
             task_state=task_state,
             task_instruction=None,
             config=config,
+        )
+        frame_instructions.append(
+            resolve_policy_instruction(
+                stage_name=decision.confirmed_stage,
+                task_state=task_state,
+                config=config,
+            )
         )
         if not block_mask_global:
             global_rendered.append(render_global_frame(images[GLOBAL_CAMERA], task_state))
@@ -1406,6 +1421,13 @@ def process_stage_aware_episode(
         output_video_paths=job.output_video_paths,
         skipped_segments=skipped_segments,
     )
+    filled_instructions = carry_forward_instructions(frame_instructions)
+    if success_flags["success"] and filled_instructions and all(filled_instructions):
+        dataset_root = job.output_parquet_path.parent.parent.parent
+        write_frame_instruction_sidecar(
+            frame_instruction_sidecar_path(dataset_root, job.episode_name),
+            filled_instructions,
+        )
     result = EpisodeResult(
         episode_name=job.episode_name,
         worker_id=worker_id,
@@ -1773,6 +1795,10 @@ def main() -> int:
                     episode_indices=rendered_episode_indices,
                 )
                 update_info_video_metadata(output_root, video_keys)
+                frame_plan = FrameTaskWriter(output_root).try_write()
+                if frame_plan is not None:
+                    summary["frame_task_episodes"] = len(frame_plan.task_indices_by_episode)
+                    summary["frame_task_count"] = len(frame_plan.task_rows)
             if attention_root is not None:
                 update_info_semantic_grounding_features(
                     attention_root,

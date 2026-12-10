@@ -16,6 +16,8 @@ SubtaskSource = Literal["detected", "word_chars", "fixed"]
 
 DEFAULT_FREE_TARGET_PHRASE = "the {label} object"
 DEFAULT_CONTACT_TARGET_PHRASE = "the {placement}"
+DEFAULT_POLICY_FREE_PHRASE = "pick up the {label}"
+DEFAULT_POLICY_CONTACT_PHRASE = "place {label} to the {placement}"
 
 
 @dataclass(frozen=True)
@@ -117,6 +119,10 @@ class SceneLayout:
     """Looked at while the hand is empty. Format keys: label, category, placement."""
     contact_target_phrase: str = DEFAULT_CONTACT_TARGET_PHRASE
     """Looked at while the object is held. Format keys: label, category, placement."""
+    policy_free_phrase: str = DEFAULT_POLICY_FREE_PHRASE
+    """Policy instruction while the hand is empty, e.g. ``pick up the apple``."""
+    policy_contact_phrase: str = DEFAULT_POLICY_CONTACT_PHRASE
+    """Policy instruction while the object is held, e.g. ``place apple to the pink basket``."""
     classify: dict[str, Any] = field(default_factory=dict)
     """``ClassifySpec`` table from the task YAML, keyed by classify name."""
 

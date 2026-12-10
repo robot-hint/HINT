@@ -46,8 +46,8 @@ grounding:
     output_mode: flat_array
     reset_multi_max_new_tokens: 192
     board_pad: 6
-  box_threshold: 0.22
-  text_threshold: 0.18
+  box_threshold: 0.15
+  text_threshold: 0.12
   max_box_area_ratio: 0.5
   keep_top_k: 1
   reground_on_prompt_change: true

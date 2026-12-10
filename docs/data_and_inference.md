@@ -97,6 +97,14 @@ Use `render_stage_aware_summary.json` in the output directory to find failed
 episodes and reasons. A successful export still needs a visual check that the
 intended object and destination are highlighted.
 
+Successful episodes also rewrite LeRobot `meta/tasks.jsonl`, `episodes.jsonl`,
+and per-row parquet `task_index` from the active subtask. The `task` string is
+the policy instruction for that timestep, not the long-horizon episode prompt:
+`pick up the apple` while the hand is empty, `place apple to the pink basket`
+once the object is held. Do not run episode-level
+`annotate_prompt_to_lerobot` after this export; it would flatten `task_index`
+back to a constant.
+
 **Offline masks:** the batch exporter uses SAM2 video propagation for normal
 segments, even when the offline config says `tracker.backend: bbox_mask`.
 Task-level `render: area` uses a rectangle instead. To segment a basket, leave
@@ -139,9 +147,10 @@ The command writes `<dataset-root>/meta/episode_prompts.jsonl` by default
 (`dataset.task_context.path`), plus labeled finish frames under `check_images/`
 for review. Set `dataset.task_context.write_to_lerobot: true` (or pass
 `--write-to-lerobot`) to copy those instructions into `tasks.jsonl` /
-`episodes.jsonl` and parquet `task_index` once the sidecar covers every
-episode. The same copy can still be run later with
-`python -m dataset_export.tools.annotate_prompt_to_lerobot`.
+`episodes.jsonl` and parquet `task_index` on the **source** dataset so reset
+can parse the episode plan. After stage-aware rendering, `task_index` is
+per-frame subtask text; do not run `annotate_prompt_to_lerobot` on the
+rendered dataset.
 
 ## Online inference
 

@@ -27,6 +27,8 @@ context:
 commitment:
   free: "the {label}"
   contact: "the {placement}"
+  policy_free: "pick up the {label}"
+  policy_contact: "place {label} to the {placement}"
 
 recognition:
   crop: |
