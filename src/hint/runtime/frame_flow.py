@@ -10,7 +10,6 @@ from __future__ import annotations
 import time
 from typing import Any
 
-import torch
 from PIL import Image
 
 from hint.agents.fast.completion import pass_subtask_to_policy
@@ -38,6 +37,7 @@ from hint.runtime.session_state import (
 )
 from hint.agents.fast.router.runtime.predictor import StagePrediction
 from hint.tasks.operations import current_visual_target, resolve_policy_instruction
+from hint.runtime.inference_context import tracking_inference
 from hint.tools.profiling import PROFILER
 from hint.agents.fast.tracking.state import global_render_mode
 
@@ -295,12 +295,8 @@ def track_for_step(runtime: Any, prep: Any, pattern: Any) -> None:
         target_letter=target,
         task_state=task_state,
     )
-    with torch.inference_mode():
-        if torch.cuda.is_available():
-            with torch.autocast("cuda", dtype=torch.bfloat16):
-                update(**kwargs)
-        else:
-            update(**kwargs)
+    with tracking_inference():
+        update(**kwargs)
 
 
 def render_step(runtime: Any, prep: Any, pattern: Any) -> Any:
@@ -428,12 +424,8 @@ def run_reasoning_update(runtime: Any, *, frames: MultiCameraFrame, robot_state:
         task_state=task_state,
         force=True,
     )
-    with torch.inference_mode():
-        if torch.cuda.is_available():
-            with torch.autocast("cuda", dtype=torch.bfloat16):
-                runtime.tracker_manager.apply_stage_decision(**kwargs)
-        else:
-            runtime.tracker_manager.apply_stage_decision(**kwargs)
+    with tracking_inference():
+        runtime.tracker_manager.apply_stage_decision(**kwargs)
     runtime.epoch += 1
     pattern.needs_reasoning = runtime.tracker_manager.needs_reasoning(
         pattern.decision, pattern.prompt, subtask_advanced=False
@@ -465,17 +457,10 @@ def run_render_update(
         advance_frame=False,
     )
     t_sam = time.perf_counter()
-    with torch.inference_mode():
-        if torch.cuda.is_available():
-            with torch.autocast("cuda", dtype=torch.bfloat16):
-                runtime.tracker_manager.update_existing(
-                    prep.images, active_cameras=pattern.output_cameras
-                )
-            torch.cuda.synchronize()
-        else:
-            runtime.tracker_manager.update_existing(
-                prep.images, active_cameras=pattern.output_cameras
-            )
+    with tracking_inference(synchronize=True):
+        runtime.tracker_manager.update_existing(
+            prep.images, active_cameras=pattern.output_cameras
+        )
     sam_ms = (time.perf_counter() - t_sam) * 1000.0
     pattern.needs_reasoning = runtime.tracker_manager.needs_reasoning(
         pattern.decision, pattern.prompt, subtask_advanced=False
