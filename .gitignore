@@ -27,8 +27,10 @@ htmlcov/
 .pytype/
 .ruff_cache/
 
-# Local tests (not shipped)
-tests/
+# Local tests; keep the agent regression tests available to version control
+tests/*
+!tests/test_agent_contracts.py
+!tests/test_package_layout.py
 
 # Logs
 *.log

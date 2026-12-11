@@ -64,7 +64,7 @@ highlighting path are configured correctly. Process the rest of the dataset
 only after that check. Restart a running service after adding or editing task
 files.
 
-Add `src/task/task_hooks/<name>.py` with a `HOOKS` dict and `hooks: <name>` only
+Add `src/hint/tasks/task_hooks/<name>.py` with a `HOOKS` dict and `hooks: <name>` only
 when YAML cannot express the behavior. See
-[letter hooks](../src/task/task_hooks/letter.py) and
-[task/hooks.py](../src/task/hooks.py).
+[letter hooks](../src/hint/tasks/task_hooks/letter.py) and
+[task/hooks.py](../src/hint/tasks/hooks.py).

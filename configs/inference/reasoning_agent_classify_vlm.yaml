@@ -1,0 +1,11 @@
+# Replace only the fast monitor; keep the default slow model and steering.
+extends: reasoning_agent_classify_predict
+
+agents:
+  fast:
+    backend: vlm
+    max_new_tokens: 256
+    model:
+      backend: local
+      model_path: /data/checkpoints/base_models/Qwen3-VL-2B-Instruct
+      model_class: auto

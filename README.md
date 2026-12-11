@@ -37,7 +37,7 @@
 
 
 
-HINT is an agentic framework for long-horizon manipulation. A pattern router
+HINT is an agentic framework for long-horizon manipulation. A fast monitoring agent
 decides *which* camera to trust and *when* to update semantics. At those
 transitions a task manager and grounder resolve the active subtask and target;
 tracking holds that commitment between updates. The tracked intent is injected
@@ -52,28 +52,27 @@ adding trainable parameters to the foundation model.
 
 ```text
 HINT/
-├── src/                   # perception, task spec, intent injection, FastAPI service
-│   ├── task/              # task YAML, subtask progress, hooks
-│   ├── perception/        # task manager, grounding, tracking
-│   ├── intent/            # visual highlighting and attention prior
-│   ├── runtime/           # frame processing and session state
-│   ├── inference/         # FastAPI /reset, /step, /health and replay client
-│   ├── dataset_export/    # offline LeRobot highlighting / attention export
-│   └── common/            # shared types, config loader, utilities
-├── pattern/               # pattern router: train, eval, annotation, online predictor
-├── policy/pi/             # π₀.₅ training and serving (OpenPI)
-├── configs/               # data / inference / pattern / task YAML
-│   ├── data/              # offline dataset prep
-│   ├── inference/         # online HINT service
-│   ├── pattern/           # router train / eval
-│   └── tasks/             # task specs (selected by task.name)
-├── docs/                  # usage guides
-├── scripts/               # launchers
-├── SETUP.md               # environment and checkpoints
-└── install.sh             # one-shot install
+├── src/hint/
+│   ├── agents/
+│   │   ├── slow/             # task_manager + semantic_grounder
+│   │   └── fast/             # router + tracking + intent_manager
+│   ├── tools/                # shared VLM and detector backends
+│   ├── core/                 # intent, events, task state, configuration
+│   ├── interface/             # visual highlighting + attention prior
+│   ├── runtime/              # agent orchestration and session state
+│   ├── tasks/                # declarative task specs and hooks
+│   ├── serving/              # HTTP /reset, /step, /health
+│   └── dataset_export/       # offline LeRobot processing
+├── policy/pi/                # OpenPI models, training and agent_policy service
+├── configs/                  # task, inference, data and router configurations
+├── docs/
+└── scripts/
 ```
 
 ---
+
+See [agent architecture and model replacement](docs/agent_architecture.md) for the
+slow/fast contracts and local or hosted model configuration.
 
 ## ⚙️ 2. Environment Setup
 
@@ -130,7 +129,7 @@ dataset, then train the policy on that LeRobot output. Start with one episode
 to check highlighting before a full export:
 
 ```bash
-python -m dataset_export.preprocessing.prepare_dataset \
+python -m hint.dataset_export.preprocessing.prepare_dataset \
   --config configs/data/reasoning_agent_letter.yaml \
   --src-root /path/to/annotated_dataset \
   --dst-root /path/to/rendered_dataset \
@@ -146,7 +145,7 @@ Policy field mapping (`semantic_grounding_keys`): [π₀.₅ data](docs/pi_polic
 **Pattern router** (from the repository root):
 
 ```bash
-python -m pattern.train --config configs/pattern/train_manipulation_pattern_joint.yaml
+python -m hint.agents.fast.router.train --config configs/pattern/train_manipulation_pattern_joint.yaml
 ```
 
 **π₀.₅** (from `policy/pi/`):
@@ -174,7 +173,7 @@ If you change either port, update `--hint-url` and any replay `--server`.
 ```bash
 CUDA_VISIBLE_DEVICES=0 \
 REASONING_AGENT_CONFIG=configs/inference/reasoning_agent_letter_predict.yaml \
-python -m inference.api_server
+python -m hint.serving.api_server
 ```
 
 **π₀.₅** (from `policy/pi/`):

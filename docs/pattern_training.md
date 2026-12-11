@@ -51,7 +51,7 @@ needs `ffmpeg` / `ffprobe` on `PATH`.
 From the repository root:
 
 ```bash
-python -m pattern.annotation.pattern_annotation
+python -m hint.agents.fast.router.annotation.pattern_annotation
 ```
 
 Browse or type the LeRobot dataset root (or its `videos/` directory) and click
@@ -85,7 +85,7 @@ After the seed router looks usable, write `stage_id_gt` onto the remaining
 episodes:
 
 ```bash
-python -m pattern.annotation.predict_data \
+python -m hint.agents.fast.router.annotation.predict_data \
   --dataset-root /absolute/path/to/lerobot_dataset \
   --checkpoint outputs/pattern/my_run/best.pt
 ```
@@ -97,16 +97,16 @@ relabel the whole dataset. `--dry-run` runs inference without writing parquet.
 Then correct the predictions in review mode:
 
 ```bash
-python -m pattern.annotation.pattern_annotation --mode review
+python -m hint.agents.fast.router.annotation.pattern_annotation --mode review
 ```
 
 Review loads existing `stage_id_gt`, uses the same `1`–`6` / `Delete` keys, and
 writes with `8` or `Ctrl+S`. Re-train (or fine-tune) on the corrected set.
 
 The annotation GUI lives in
-[`pattern/annotation/pattern_annotation.py`](../pattern/annotation/pattern_annotation.py).
+[`src/hint/agents/fast/router/annotation/pattern_annotation.py`](../src/hint/agents/fast/router/annotation/pattern_annotation.py).
 The predict command lives in
-[`pattern/annotation/predict_data.py`](../pattern/annotation/predict_data.py).
+[`src/hint/agents/fast/router/annotation/predict_data.py`](../src/hint/agents/fast/router/annotation/predict_data.py).
 
 ## Train
 
@@ -130,7 +130,7 @@ train:
 ```
 
 ```bash
-CUDA_VISIBLE_DEVICES=0 python -m pattern.train --config configs/pattern/my_train.yaml
+CUDA_VISIBLE_DEVICES=0 python -m hint.agents.fast.router.train --config configs/pattern/my_train.yaml
 ```
 
 Each source needs a unique `task` name (a split id, not a `configs/tasks/` name).
@@ -158,7 +158,7 @@ eval:
 ```
 
 ```bash
-CUDA_VISIBLE_DEVICES=0 python -m pattern.evaluation.evaluate --config configs/pattern/my_eval.yaml
+CUDA_VISIBLE_DEVICES=0 python -m hint.agents.fast.router.evaluation.evaluate --config configs/pattern/my_eval.yaml
 ```
 
 Online serving: set `stage_source.predict.checkpoint` in an

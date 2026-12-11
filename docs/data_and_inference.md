@@ -60,7 +60,7 @@ tracker:
 Start with one episode:
 
 ```bash
-python -m dataset_export.preprocessing.prepare_dataset \
+python -m hint.dataset_export.preprocessing.prepare_dataset \
   --config configs/data/my_classify.yaml \
   --src-root /absolute/path/to/raw_dataset \
   --dst-root outputs/classify_preview \
@@ -138,7 +138,7 @@ color/shape vocabulary from the data config plus
 [`configs/tasks/peg_in_hole.yaml`](../configs/tasks/peg_in_hole.yaml).
 
 ```bash
-python -m dataset_export.tools.annotate_peg_in_hole_prompts \
+python -m hint.dataset_export.tools.annotate_peg_in_hole_prompts \
   --dataset-root /absolute/path/to/lerobot_dataset \
   --config configs/data/reasoning_agent_peg_in_hole.yaml
 ```
@@ -183,7 +183,7 @@ deploy:
 ```bash
 CUDA_VISIBLE_DEVICES=0 \
 REASONING_AGENT_CONFIG=configs/inference/my_classify.yaml \
-python -m inference.api_server
+python -m hint.serving.api_server
 ```
 
 The service listens on port 8000 and loads models at startup. Open

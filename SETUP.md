@@ -17,7 +17,7 @@ bash install.sh
 ```
 
 `install.sh` installs PyTorch 2.9.1 + torchvision 0.24.1 (CUDA 12.8), HINT
-`requirements.txt`, editable HINT packages from `src/` and `pattern/`, SAM2,
+`requirements.txt`, editable HINT packages from `src/hint/`, SAM2,
 GroundingDINO, then JAX 0.5.3 / Flax and editable
 `policy/pi`. It keeps HINT's `transformers` 4.57 and `torchcodec` 0.9.1;
 π is installed with `--no-deps` so those pins are not overwritten. For another
@@ -33,7 +33,7 @@ python -c "import jax, openpi; print(jax.devices())"
 π commands run from `policy/pi/` after `conda activate hint`. See
 [π₀.₅ training and inference](docs/pi_policy.md).
 
-Router training needs a compatible PyTorch stack, `pattern/requirements.txt`,
+Router training needs a compatible PyTorch stack, `src/hint/agents/fast/router/requirements.txt`,
 and the local package installation below. Optional: `pip install pytest` to run
 `python -m pytest tests`.
 

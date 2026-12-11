@@ -15,20 +15,11 @@ dynamic = ["dependencies"]
 test = ["pytest>=8"]
 
 [tool.setuptools]
-package-dir = {"" = "src", "pattern" = "pattern"}
+package-dir = {"" = "src"}
 
 [tool.setuptools.packages.find]
-where = ["src", "."]
-include = [
-    "common", "common.*",
-    "task", "task.*",
-    "pattern", "pattern.*",
-    "perception", "perception.*",
-    "intent", "intent.*",
-    "runtime", "runtime.*",
-    "inference", "inference.*",
-    "dataset_export", "dataset_export.*",
-]
+where = ["src"]
+include = ["hint", "hint.*"]
 namespaces = false
 
 [tool.setuptools.dynamic]

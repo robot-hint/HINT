@@ -56,7 +56,7 @@ The values on the right must match `dataset.semantic_grounding_columns` in the H
 
 Field names and representations depend on your data conversion pipeline. For your own datasets, adjust the field mappings and data transforms in [PiperDataConfig](../policy/pi/src/openpi/training/config.py) and [piper_policy.py](../policy/pi/src/openpi/policies/piper_policy.py) to match your converted data.
 
-Prepare highlighted training images and grounding maps consistently with the intended inference mode. The HINT annotation pipeline is at the repository root (`python -m dataset_export...` and `python -m inference.api_server`). By default, joint actions are converted to deltas for training and restored to absolute values at inference; gripper actions remain absolute.
+Prepare highlighted training images and grounding maps consistently with the intended inference mode. The HINT annotation pipeline is at the repository root (`python -m hint.dataset_export...` and `python -m hint.serving.api_server`). By default, joint actions are converted to deltas for training and restored to absolute values at inference; gripper actions remain absolute.
 
 ## Training
 

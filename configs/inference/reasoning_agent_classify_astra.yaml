@@ -1,0 +1,15 @@
+# Hosted slow model + local Qwen-VL-2B monitoring.
+# Supply the actual model ID and endpoint offered by your deployment.
+extends: reasoning_agent_classify_vlm
+
+agents:
+  slow:
+    model:
+      backend: chat_completions
+      model_env: HINT_SLOW_MODEL
+      base_url_env: HINT_SLOW_BASE_URL
+      api_key_env: HINT_SLOW_API_KEY
+      token_limit_field: max_completion_tokens
+      minimum_completion_tokens: 4096  # Includes reasoning tokens on reasoning models.
+      timeout: 120
+      extra_body: {}

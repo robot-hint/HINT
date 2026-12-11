@@ -17,7 +17,7 @@ fi
 
 cd "${ROOT}"
 
-"${PYTHON}" -m dataset_export.preprocessing.prepare_dataset \
+"${PYTHON}" -m hint.dataset_export.preprocessing.prepare_dataset \
   --src-root "${SRC_ROOT}" \
   --dst-root "${DST_ROOT}" \
   --config "${CONFIG}" \
