@@ -420,7 +420,7 @@ class TrainConfig:
 _CONFIGS = [
     TrainConfig(
         name="pi05_piper_peg_HINT",
-        checkpoint_base_dir="/data/checkpoints/finetuned/pi05/piper",
+        checkpoint_base_dir="/data/checkpoints/finetuned/pi05/piper/peg_in_hole",
         exp_name="v1",
         model=pi0_config.Pi0Config(
             pi05=True,
@@ -548,30 +548,15 @@ _CONFIGS = [
     ),
 
     TrainConfig(
-        name="pi05_piper_sort_subtask_HINT",
-        checkpoint_base_dir="/data/checkpoints/finetuned/pi05/piper",
+        name="pi05_piper_classify_mixed_subtask",
+        checkpoint_base_dir="/data/checkpoints/finetuned/pi05/piper/classify",
         exp_name="v1",
-        model=pi0_config.Pi0Config(
-            pi05=True,
-            vit_attention_injection=True,
-            vit_attention_injection_layers=[6, 12, 14, 15, 16, 17, 18, 20, 24],
-            vit_attention_alpha_mode="fixed",
-            vit_attention_alpha=1.0,
-            attention_injection=True,
-            attention_injection_layers=[15, 16, 17, 18],
-            attention_alpha_mode="fixed",
-            attention_alpha=1.0,
-        ),
+        model=pi0_config.Pi0Config(pi05=True),
         data=PiperDataConfig(
-            repo_id="/dataset/robot/real_world/piper/lerobot/classify/classify_mixed_subtask",
-            assets=AssetsConfig(asset_id="classify_mixed_subtask"),
+            repo_id="/dataset/robot/real_world/piper/lerobot/classify/classify_mixed_subtask_raw",
+            assets=AssetsConfig(asset_id="classify_mixed_subtask_raw"),
             base_config=DataConfig(prompt_from_task=True),
             extra_delta_transform=True,
-            semantic_grounding_keys={
-                "global": "global_semantic_grounding",
-                "left_wrist": "left_wrist_semantic_grounding",
-                "right_wrist": "right_wrist_semantic_grounding",
-            },
         ),
         lr_schedule=_optimizer.CosineDecaySchedule(
             warmup_steps=5000,
@@ -583,10 +568,10 @@ _CONFIGS = [
         ema_decay=0.999,
         weight_loader=weight_loaders.CheckpointWeightLoader("/data/checkpoints/base_models/pi05/pi05_base/params"),
         num_train_steps=50_000,
-        batch_size=32,
-        num_workers=32,
+        batch_size=16,
+        num_workers=16,
         save_interval=5000,
-        fsdp_devices=2,
+        fsdp_devices=1,
         keep_period=10000,
     ),
 
