@@ -201,5 +201,56 @@ def test_online_vlm_completion_revises_once_without_stage_double_advance(monkeyp
             stage_payload={'stage_id': 1, 'event': 'subtask_completed'})
         assert state.progress_idx == 1
         assert result.instruction == 'pick up the banana'
+        assert result.metadata['pass_instruction_to_policy'] is True
     assert model.generate.call_count == 1
     session_state.clear_task_state()
+
+
+def test_policy_instruction_matches_training_stage_text():
+    from hint.tasks.operations import format_policy_instruction
+
+    for stage in ('free_move', 'pre_contact'):
+        assert format_policy_instruction(
+            stage_name=stage, label='apple', placement='pink basket',
+        ) == 'pick up the apple'
+    for stage in ('dexterous_contact', 'transport_contact'):
+        assert format_policy_instruction(
+            stage_name=stage, label='apple', placement='pink basket',
+        ) == 'place apple to the pink basket'
+
+
+def test_visual_steering_none_keeps_resize_and_returns_zero_attention():
+    from hint.core.runtime_options import injects_attention, injects_highlighting, semantic_intent_injection
+    from hint.interface.attention import zero_attention_payload
+
+    assert semantic_intent_injection({"visual_steering_interface": {"mode": "none"}}) == "none"
+    assert semantic_intent_injection({
+        "visual_steering_interface": {"mode": "none"},
+        "task": {"semantic_intent_injection": "both"},
+    }) == "none"
+    assert semantic_intent_injection({"task": {"semantic_intent_injection": "both"}}) == "both"
+    assert injects_highlighting("none") is False
+    assert injects_attention("none") is False
+    payload = zero_attention_payload((224, 224))
+    assert payload["valid"] is False
+    assert payload["grid_size"] == [16, 16]
+    assert all(value == 0 for row in payload["attention_map"] for value in row)
+    from hint.interface.geometry import resolve_model_input_resolution, resolve_output_resolution
+    steering = {
+        "visual_steering_interface": {
+            "policy_input_resolution": [224, 224],
+            "agent_output_resolution": [448, 336],
+        },
+        "task": {"model_input_resolution": [448, 448], "output_resolution": [224, 224]},
+    }
+    assert resolve_model_input_resolution(steering) == (224, 224)
+    assert resolve_output_resolution(steering) == (448, 336)
+    assert resolve_model_input_resolution({"task": {"model_input_resolution": [224, 224]}}) == (224, 224)
+
+
+def test_pass_to_policy_is_independent_of_subtask_scheduling():
+    from hint.agents.fast.completion import pass_subtask_to_policy
+
+    assert pass_subtask_to_policy({}) is True
+    assert pass_subtask_to_policy({'subtask': {'enabled': True}}) is True
+    assert pass_subtask_to_policy({'subtask': {'enabled': True, 'pass_to_policy': False}}) is False

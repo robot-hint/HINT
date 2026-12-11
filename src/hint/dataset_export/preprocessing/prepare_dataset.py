@@ -29,6 +29,7 @@ from hint.core.runtime_options import (
     SEMANTIC_INTENT_ATTENTION,
     SEMANTIC_INTENT_BOTH,
     SEMANTIC_INTENT_HIGHLIGHTING,
+    SEMANTIC_INTENT_NONE,
     semantic_intent_injection,
     skipped_stages,
 )
@@ -749,6 +750,10 @@ def resolve_output_roots(
         if explicit_attention_root is not None and explicit_attention_root.resolve() != dst_root.resolve():
             raise ValueError("both mode writes one dataset; --attention-dst-root must equal --dst-root")
         return dst_root, dst_root
+    if semantic_intent_mode == SEMANTIC_INTENT_NONE:
+        if explicit_attention_root is not None:
+            raise ValueError("--attention-dst-root requires semantic_intent_injection: attention or both")
+        return None, None
     raise ValueError(f"unsupported semantic intent mode: {semantic_intent_mode!r}")
 
 

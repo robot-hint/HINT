@@ -13,17 +13,20 @@ output:
 
 task:
   name: peg_in_hole
-  semantic_intent_injection: highlighting
-  model_input_resolution: [224, 224]
-  output_resolution: [640, 480]
   plan_from_prompt: false
   peg_in_hole:
     selected_block_color: red
     selected_peg_color: white
     selected_peg_shape: l shaped
 
+visual_steering_interface:
+  mode: highlighting
+  policy_input_resolution: [224, 224]
+  agent_output_resolution: [640, 480]
+
 subtask:
   enabled: true
+  pass_to_policy: true
   advance_on_return_to: free_move
   completion_stages: [dexterous_contact, transport_contact]
 

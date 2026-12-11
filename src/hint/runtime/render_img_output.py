@@ -22,6 +22,7 @@ _session_dir: Path | None = None
 
 _STITCH_ORDER = ("left_wrist", "global", "right_wrist")
 _STAGE_COLOR = (255, 0, 0)
+_JPEG_QUALITY = 90
 
 _stage_font: ImageFont.ImageFont | None = None
 _writer: _AsyncRenderWriter | None = None
@@ -56,12 +57,16 @@ def flush_render_writes(timeout: float = 30.0) -> None:
         _writer.flush(timeout=timeout)
 
 
-def _write_image_immediate(image: Image.Image, path: Path) -> None:
-    """Flush PNG to disk immediately so file watchers / viewers see it right away."""
-    path.parent.mkdir(parents=True, exist_ok=True)
+def _encode_jpeg(image: Image.Image) -> bytes:
+    # PNG of a 1920x480 panel costs ~300 ms; JPEG ~2 ms keeps the writer real-time.
     buffer = BytesIO()
-    image.save(buffer, format="PNG")
-    payload = buffer.getvalue()
+    image.save(buffer, format="JPEG", quality=_JPEG_QUALITY)
+    return buffer.getvalue()
+
+
+def _write_bytes_immediate(payload: bytes, path: Path) -> None:
+    """Flush to disk immediately so file watchers / viewers see it right away."""
+    path.parent.mkdir(parents=True, exist_ok=True)
     fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o644)
     try:
         os.write(fd, payload)
@@ -142,8 +147,9 @@ def _persist_render_job(
     try:
         combined = _build_combined_panel(cameras, stage)
         if combined is not None:
-            _write_image_immediate(combined, out_dir / f"combined_{frame_idx:06d}.png")
-            _write_image_immediate(combined, latest_dir / "combined.png")
+            payload = _encode_jpeg(combined)
+            _write_bytes_immediate(payload, out_dir / f"combined_{frame_idx:06d}.jpg")
+            _write_bytes_immediate(payload, latest_dir / "combined.jpg")
 
         meta_lines = [
             f"frame_idx={frame_idx}",
@@ -229,8 +235,8 @@ def save_render_images(
     PNG encode + fsync run on a daemon thread so ``/step`` is not blocked.
     At ~0.3 s/step the writer easily keeps up; the queue is unbounded.
 
-    Per-frame archive: ``combined_{frame_idx:06d}.png``
-    Live preview:       ``latest/combined.png``
+    Per-frame archive: ``combined_{frame_idx:06d}.jpg``
+    Live preview:       ``latest/combined.jpg``
     """
     if isinstance(rendered, Image.Image):
         camera_map = {"global": rendered}

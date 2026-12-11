@@ -54,6 +54,16 @@ class Subtask:
         return f"subtask[{self.index}] {self.label.lower()}{suffix}"
 
 
+def pass_subtask_to_policy(config: dict[str, Any] | None) -> bool:
+    """Whether the active subtask sentence is forwarded as the policy prompt.
+
+    Subtask scheduling still runs when this is false. The policy then keeps the
+    episode prompt instead of the per-stage pick/place sentence.
+    """
+    cfg = (config or {}).get("subtask") or {}
+    return bool(cfg.get("pass_to_policy", True))
+
+
 class SubtaskManager:
     """Schedule subtasks across action patterns over a single TaskState."""
 

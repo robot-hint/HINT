@@ -7,20 +7,35 @@ from typing import Any
 SEMANTIC_INTENT_HIGHLIGHTING = "highlighting"
 SEMANTIC_INTENT_ATTENTION = "attention"
 SEMANTIC_INTENT_BOTH = "both"
+SEMANTIC_INTENT_NONE = "none"
 SEMANTIC_INTENT_INJECTION_MODES = {
     SEMANTIC_INTENT_HIGHLIGHTING,
     SEMANTIC_INTENT_ATTENTION,
     SEMANTIC_INTENT_BOTH,
+    SEMANTIC_INTENT_NONE,
 }
 
 
 def semantic_intent_injection(config: dict[str, Any]) -> str:
-    """Read the injection mode, defaulting to visual highlighting."""
-    return str(
-        config.get("task", {}).get(
+    """Read how visual steering is passed to the policy.
+
+    ``visual_steering_interface.mode`` is the inference setting. Older configs
+    that still put ``semantic_intent_injection`` under ``task`` keep working.
+    ``none`` keeps image resize and returns an all-zero attention matrix instead
+    of a highlight or a real attention map.
+    """
+    section = config.get("visual_steering_interface") or {}
+    if "mode" in section:
+        raw = section.get("mode")
+    else:
+        raw = config.get("task", {}).get(
             "semantic_intent_injection", SEMANTIC_INTENT_HIGHLIGHTING
         )
-    ).strip().lower()
+    mode = str(raw or SEMANTIC_INTENT_HIGHLIGHTING).strip().lower()
+    if mode not in SEMANTIC_INTENT_INJECTION_MODES:
+        known = ", ".join(sorted(SEMANTIC_INTENT_INJECTION_MODES))
+        raise ValueError(f"unknown visual steering mode {mode!r}; expected one of: {known}")
+    return mode
 
 
 def injects_highlighting(mode: str) -> bool:

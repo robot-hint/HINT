@@ -58,23 +58,36 @@ def normalize_model_input_resolution(value: Any) -> tuple[int, int]:
     return height, width
 
 
+def _configured_resolution(config: Mapping[str, Any] | None, *keys: str) -> Any:
+    """Read the first present resolution key from visual steering, then task."""
+    sources = (
+        (config or {}).get("visual_steering_interface") or {},
+        (config or {}).get("task") or {},
+    )
+    for source in sources:
+        for key in keys:
+            if key in source:
+                return source.get(key)
+    return None
+
+
 def resolve_model_input_resolution(
     config: Mapping[str, Any] | None,
     override: Any = None,
 ) -> tuple[int, int]:
-    """Use the request override or the configured policy input resolution."""
+    """Use the request override or ``visual_steering_interface.policy_input_resolution``."""
     if override is not None:
         return normalize_model_input_resolution(override)
     return normalize_model_input_resolution(
-        config.get("task", {}).get("model_input_resolution")
+        _configured_resolution(config, "policy_input_resolution", "policy_input", "model_input_resolution")
     )
 
 
 def resolve_output_resolution(
     config: Mapping[str, Any] | None,
 ) -> tuple[int, int]:
-    """Resolve policy RGB output size, falling back to model input geometry."""
-    configured = config.get("task", {}).get("output_resolution")
+    """Resolve ``visual_steering_interface.agent_output_resolution``, else the policy input size."""
+    configured = _configured_resolution(config, "agent_output_resolution", "agent_output", "output_resolution")
     return (
         normalize_model_input_resolution(configured)
         if configured is not None

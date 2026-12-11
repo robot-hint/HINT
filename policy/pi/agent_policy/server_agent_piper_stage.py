@@ -31,7 +31,6 @@ from openpi_client import msgpack_numpy
 from openpi.models import model as _model
 from openpi.policies import policy_config as _policy_config
 from openpi.training import config as _train_config
-from scripts.EmaFilter import EmaFilter
 
 logger = logging.getLogger(__name__)
 
@@ -82,8 +81,8 @@ def _decode_image(raw) -> np.ndarray:
 
 
 # Camera frames sent to ReasoningAgent: native Piper resolution (width x height).
-# RA grounds/tracks at this size, then always returns RGB at output_resolution
-# (typically 224x224) and attention maps in model_input_resolution space.
+# HINT tracks on the camera frame, returns RGB at agent_output_resolution, and
+# builds attention maps in policy_input_resolution space.
 VLM_IMAGE_W, VLM_IMAGE_H = 640, 480
 # π05 / attention policy RGB tensors: direct resize (no letterbox) to IMAGE_RESOLUTION.
 POLICY_IMAGE_H, POLICY_IMAGE_W = _model.IMAGE_RESOLUTION  # (224, 224)
@@ -228,8 +227,8 @@ def _tcp_wxyz_to_pos_euler_xyz(tcp: np.ndarray) -> tuple[np.ndarray, np.ndarray]
     return pos, euler
 
 
-def _glyph_robot_state_14d(obs: dict) -> list[float]:
-    """14D vector sent to GlyphAgent as ``robot_state``.
+def _hint_robot_state_14d(obs: dict) -> list[float]:
+    """14D vector sent to HINT as ``robot_state``.
 
     Piper (``tcp_pose`` present, 14D): arm1 from tcp_pose[0:7], arm2 from tcp_pose[7:14];
     each arm is pos3+euler3+grip with grippers from joint ``observation/state`` indices 6 and 13.
@@ -282,81 +281,42 @@ def _extract_effort_14d(obs: dict) -> Optional[list[float]]:
     return effort.tolist()
 
 
+def _extract_stage_low_dim_window(obs: dict) -> list[list[float]] | None:
+    """Training-aligned ``[T, 28]`` window: state || effort, past → current.
+
+    ``inference_hint`` already samples both ``[T, 14]`` windows at the dataset
+    FPS (12 steps, 30 Hz). Concatenate them on the last axis and leave the time
+    axis intact. ``_decode_array`` is for vectors and would flatten that axis.
+    """
+    state_window = obs.get("observation/state_window")
+    effort_window = obs.get("observation/effort_window")
+    if state_window is None or effort_window is None:
+        return None
+    window = np.concatenate([state_window, effort_window], axis=-1)
+    return window.astype(np.float32).tolist()
+
+
+def _client_requests_agent_reset(obs: dict) -> bool:
+    """True when this observation starts a new HINT episode."""
+    raw = obs.get("reset")
+    if raw is None:
+        return False
+    if isinstance(raw, np.ndarray):
+        if raw.size == 0:
+            return False
+        raw = raw.reshape(-1)[0]
+    if isinstance(raw, (bytes, str)):
+        return str(raw).strip().lower() in {"1", "true", "yes"}
+    return bool(raw)
+
+
 def _is_openpi_native(obs: dict) -> bool:
     """Detect whether obs uses openpi native format (observation/* keys)."""
     return "observation/global" in obs or "observation/state" in obs
 
 
-def _smooth_actions(
-    actions: np.ndarray,
-    interp_factor: int = 3,
-    downsample_factor: int = 2,
-    ema_alpha: float = 0.4,
-) -> np.ndarray:
-    N, D = actions.shape
-    if N < 2:
-        return actions
-
-    old_t = np.arange(N)
-    new_n = (N - 1) * interp_factor + 1
-    new_t = np.linspace(0, N - 1, new_n)
-    upsampled = np.column_stack(
-        [np.interp(new_t, old_t, actions[:, d]) for d in range(D)]
-    ).astype(np.float32)
-
-    ema = EmaFilter(ema_alpha)
-    filtered = np.empty_like(upsampled)
-    for i in range(len(upsampled)):
-        filtered[i] = ema.run(upsampled[i])
-
-    return filtered[::downsample_factor].copy()
-
-
-def _truncate_actions_14d(
-    actions_14d: np.ndarray, end_ratio: float, z_comp: float = 0.0,
-) -> tuple[np.ndarray, np.ndarray]:
-    """Truncate (N, 14) actions; optional z compensation when gripper > 0.5."""
-    actions_14d = np.asarray(actions_14d, dtype=np.float32)
-    if actions_14d.ndim == 1:
-        actions_14d = actions_14d.reshape(1, -1)
-    if actions_14d.shape[1] < 14:
-        actions_14d = np.pad(actions_14d, ((0, 0), (0, 14 - actions_14d.shape[1])))
-    elif actions_14d.shape[1] > 14:
-        actions_14d = actions_14d[:, :14]
-
-    end_idx = max(2, int(end_ratio * actions_14d.shape[0]))
-    a = np.ascontiguousarray(actions_14d[:end_idx])
-
-    left_7d = a[:, :7]
-    right_7d = a[:, 7:14]
-
-    if z_comp != 0.0:
-        for i in range(len(left_7d)):
-            if left_7d[i, 6] > 0.5:
-                left_7d[i, 2] -= z_comp
-        for i in range(len(right_7d)):
-            if right_7d[i, 6] > 0.5:
-                right_7d[i, 2] -= z_comp
-
-    return left_7d, right_7d
-
-
-def _openpi_to_client(result: dict, end_ratio: float, z_comp: float = 0.0) -> dict:
-    """Legacy format: returns {follow1_pos, follow2_pos} lists."""
-    actions = np.asarray(result["actions"], dtype=np.float32)
-    left_7d, right_7d = _truncate_actions_14d(actions, end_ratio, z_comp)
-    return {
-        "follow1_pos": left_7d.tolist(),
-        "follow2_pos": right_7d.tolist(),
-    }
-
-
-def _openpi_to_native(result: dict, z_comp: float = 0.0) -> dict:
-    """OpenPI native: full action chunk (N, 14), same contract as WebsocketPolicyServer.
-
-    Must not truncate along time: ``ActionChunkBroker`` uses metadata ``action_horizon``
-    and indexes ``actions[cur_step]`` until cur_step reaches that horizon.
-    """
+def _policy_actions(result: dict) -> np.ndarray:
+    """Return the policy chunk unchanged apart from packing it as (N, 14)."""
     actions = np.asarray(result["actions"], dtype=np.float32)
     if actions.ndim == 1:
         actions = actions.reshape(1, -1)
@@ -364,16 +324,21 @@ def _openpi_to_native(result: dict, z_comp: float = 0.0) -> dict:
         actions = np.pad(actions, ((0, 0), (0, 14 - actions.shape[1])))
     elif actions.shape[1] > 14:
         actions = actions[:, :14]
+    return np.ascontiguousarray(actions)
 
-    if z_comp != 0.0:
-        actions = np.array(actions, copy=True)
-        for i in range(len(actions)):
-            if actions[i, 6] > 0.5:
-                actions[i, 2] -= z_comp
-            if actions[i, 13] > 0.5:
-                actions[i, 9] -= z_comp
 
-    return {"actions": actions}
+def _openpi_to_client(result: dict) -> dict:
+    """Legacy format: full chunk split into {follow1_pos, follow2_pos}."""
+    actions = _policy_actions(result)
+    return {
+        "follow1_pos": actions[:, :7].tolist(),
+        "follow2_pos": actions[:, 7:14].tolist(),
+    }
+
+
+def _openpi_to_native(result: dict) -> dict:
+    """OpenPI native: the policy action chunk, with no server-side smoothing or crop."""
+    return {"actions": _policy_actions(result)}
 
 
 # ==============================================================================
@@ -391,6 +356,7 @@ class VLMClient:
         self.last_frame_id: int | None = None
         self.last_semantic_intent: str | None = None
         self.last_instruction: str | None = None
+        self.pass_instruction_to_policy: bool = True
 
     def _encode_image(self, image: np.ndarray) -> bytes:
         bgr = cv2.cvtColor(image, cv2.COLOR_RGB2BGR)
@@ -421,6 +387,7 @@ class VLMClient:
         robot_state: list | None = None,
         effort: list | None = None,
         low_dim: list | None = None,
+        low_dim_window: list | None = None,
         prompt: str | None = None,
         frame_id: int | None = None,
         model_input_resolution: tuple[int, int] | None = None,
@@ -432,9 +399,9 @@ class VLMClient:
         images per camera. ``global`` is always present.
 
         ``robot_state`` (TCP pose, 14) feeds the keyframe rule; ``low_dim``
-        (joint state ++ effort) is the stage classifier's input — the stage net
-        was trained on joint space, so it takes precedence over ``robot_state``
-        for stage prediction. ``effort`` is kept for backward compatibility.
+        (joint state ++ effort) is the current stage-classifier sample. ``low_dim_window``
+        is the 12×28 history at training FPS and, when present, replaces the
+        predictor's own per-step buffer. ``effort`` is kept for backward compatibility.
 
         ``prompt`` is forwarded when provided so the ReasoningAgent API can
         accept it, but the service does not apply system-level prompt rewriting
@@ -458,6 +425,8 @@ class VLMClient:
             data["effort"] = json.dumps(list(effort))
         if low_dim is not None:
             data["low_dim"] = json.dumps(list(low_dim))
+        if low_dim_window is not None:
+            data["low_dim_window"] = json.dumps(low_dim_window)
         if prompt:
             data["prompt"] = prompt
         if frame_id is not None:
@@ -477,6 +446,7 @@ class VLMClient:
         self.last_instruction = (
             str(result.get("instruction") or result.get("prompt") or "").strip() or None
         )
+        self.pass_instruction_to_policy = bool(result.get("pass_instruction_to_policy", True))
 
         rendered_images = result.get("rendered_images")
         if rendered_images:
@@ -529,13 +499,6 @@ class Args:
     host: str = "0.0.0.0"
     default_prompt: Optional[str] = ""
     """Fallback prompt (only if client sends nothing)."""
-    action_end_ratio_min: float = 0.3
-    action_end_ratio_max: float = 0.7
-    gripper_z_compensation: float = 0.002
-    smooth_actions: bool = True
-    interp_factor: int = 3
-    downsample_factor: int = 2
-    ema_alpha: float = 0.6
     device: str = "cuda"
 
     hint_url: str = "http://localhost:8000"
@@ -598,8 +561,6 @@ def main(args: Args):
         "state_dim": 14,
         "action_dim": 14,
         "action_horizon": cfg.model.action_horizon,
-        "action_end_ratio": f"{args.action_end_ratio_min}~{args.action_end_ratio_max}",
-        "smooth_actions": args.smooth_actions,
         "hint_url": args.hint_url,
         "agent_prompt": args.agent_prompt,
         "attention_injection": attention_enabled,
@@ -612,8 +573,9 @@ def main(args: Args):
         packer = msgpack_numpy.Packer()
         ws.send(packer.pack(metadata))
 
-        glyph_initialized = False
+        hint_initialized = False
         frame_count = 0
+        logged_stage_window = False
         native_mode = None  # auto-detected on first frame
 
         try:
@@ -641,9 +603,14 @@ def main(args: Args):
                     raw_right = views.get("camera_right")
                 if raw_front is None:
                     continue
+                # A resume flag starts a new episode. Leave the latch false until
+                # /reset succeeds, so a failed reset is retried on the next frame.
+                if _client_requests_agent_reset(obs):
+                    hint_initialized = False
+                    frame_count = 0
                 # Always send 640x480 to ReasoningAgent (grounding / tracking source size).
-                # RA returns 224x224 RGB via task.output_resolution; attention maps are
-                # built from the 640x480 source into model_input_resolution (224x224).
+                # HINT returns RGB at agent_output_resolution. Attention maps are
+                # built from the camera frame into policy_input_resolution.
                 front_image = _resize_for_vlm(_decode_image(raw_front))
                 zeros_img = np.zeros((VLM_IMAGE_H, VLM_IMAGE_W, 3), dtype=np.uint8)
                 left_image = (
@@ -654,10 +621,10 @@ def main(args: Args):
                 )
                 frame_count += 1
 
-                # ── 14D joint state for pi05; GlyphAgent may use TCP-packed 14D when Piper ──
+                # ── 14D joint state for pi05; HINT may use TCP-packed 14D when Piper ──
                 joint_state_14d = np.asarray(_extract_robot_state_14d(obs), dtype=np.float32)
-                glyph_robot_state = _glyph_robot_state_14d(obs)
-                glyph_effort = _extract_effort_14d(obs)
+                hint_robot_state = _hint_robot_state_14d(obs)
+                hint_effort = _extract_effort_14d(obs)
 
                 # The stage classifier was trained on JOINT-space state ++ effort (the
                 # dataset 'state' column is joint_space; tcp_pose is a separate column used
@@ -665,14 +632,23 @@ def main(args: Args):
                 # predictor sees joints, while robot_state (TCP pose) still feeds the
                 # keyframe rule on the VLM side.
                 stage_low_dim = joint_state_14d.tolist()
-                if glyph_effort is not None:
-                    stage_low_dim = stage_low_dim + list(glyph_effort)
+                if hint_effort is not None:
+                    stage_low_dim = stage_low_dim + list(hint_effort)
+                stage_low_dim_window = _extract_stage_low_dim_window(obs)
+                if stage_low_dim_window is not None and not logged_stage_window:
+                    rows = len(stage_low_dim_window)
+                    cols = len(stage_low_dim_window[0]) if rows else 0
+                    print(
+                        f"  [stage window] {rows}x{cols} (state||effort, past→current)",
+                        flush=True,
+                    )
+                    logged_stage_window = True
 
                 # Prefer the robot client's episode prompt; fall back to --agent-prompt.
                 episode_prompt = _client_prompt(obs, args.agent_prompt)
 
-                # ── GlyphAgent: first frame reset, every frame step ──
-                # The VLM service runs stage prediction → routing → render and
+                # ── HINT: reset on the first frame and on each client resume ──
+                # The service runs stage prediction → routing → render and
                 # returns rendered images per camera (active stage camera painted).
                 cam_images = {
                     "global": front_image,
@@ -680,17 +656,19 @@ def main(args: Args):
                     "right_wrist": right_image,
                 }
                 try:
-                    if not glyph_initialized:
+                    if not hint_initialized:
                         vlm_client.reset(
-                            front_image, glyph_robot_state, prompt=episode_prompt or None,
+                            front_image, hint_robot_state, prompt=episode_prompt or None,
                         )
-                        glyph_initialized = True
-                        print(f"  [reset prompt] {episode_prompt!r}", flush=True)
+                        hint_initialized = True
+                        reason = "resume" if _client_requests_agent_reset(obs) else "connect"
+                        print(f"  [reset {reason}] {episode_prompt!r}", flush=True)
                     rendered = vlm_client.process(
                         cam_images,
-                        glyph_robot_state,
-                        glyph_effort,
+                        hint_robot_state,
+                        hint_effort,
                         low_dim=stage_low_dim,
+                        low_dim_window=stage_low_dim_window,
                         prompt=episode_prompt or None,
                         frame_id=frame_count,
                         model_input_resolution=_model.IMAGE_RESOLUTION,
@@ -701,6 +679,7 @@ def main(args: Args):
                     vlm_client.last_semantic_grounding = None
                     vlm_client.last_frame_id = None
                     vlm_client.last_instruction = None
+                    vlm_client.pass_instruction_to_policy = True
 
                 rendered_global = rendered.get("global")
                 rendered_left = rendered.get("left_wrist")
@@ -717,7 +696,10 @@ def main(args: Args):
                 policy_left = _policy_image(rendered_left, left_image, use_rendered)
                 policy_right = _policy_image(rendered_right, right_image, use_rendered)
 
-                policy_prompt = vlm_client.last_instruction or episode_prompt
+                if vlm_client.pass_instruction_to_policy:
+                    policy_prompt = vlm_client.last_instruction or episode_prompt
+                else:
+                    policy_prompt = episode_prompt
 
                 # ── Build openpi observation for pi05 ──
                 if native_mode:
@@ -757,29 +739,15 @@ def main(args: Args):
                 actions = np.asarray(
                     result.get("actions", np.zeros((1, 14))), dtype=np.float32,
                 )
-                raw_shape = actions.shape
-                if args.smooth_actions and actions.ndim == 2 and actions.shape[0] >= 2:
-                    actions = _smooth_actions(
-                        actions, args.interp_factor,
-                        args.downsample_factor, args.ema_alpha,
-                    )
-                    result["actions"] = actions
                 print(
-                    f"  infer: {dt * 1000:.0f}ms  "
-                    f"actions={raw_shape}"
-                    f"{'→' + str(actions.shape) if args.smooth_actions else ''}",
+                    f"  infer: {dt * 1000:.0f}ms  actions={actions.shape}",
                     flush=True,
                 )
 
                 if native_mode:
-                    output = _openpi_to_native(result, args.gripper_z_compensation)
+                    output = _openpi_to_native(result)
                 else:
-                    end_ratio = np.random.uniform(
-                        args.action_end_ratio_min, args.action_end_ratio_max,
-                    )
-                    output = _openpi_to_client(
-                        result, end_ratio, args.gripper_z_compensation,
-                    )
+                    output = _openpi_to_client(result)
                 ws.send(packer.pack(output))
 
         except websockets.exceptions.ConnectionClosed:
@@ -809,14 +777,7 @@ def main(args: Args):
         flush=True,
     )
     print(f"  agent_prompt: {args.agent_prompt!r}", flush=True)
-    print(f"  action_end_ratio: [{args.action_end_ratio_min}, {args.action_end_ratio_max}]",
-          flush=True)
-    if args.smooth_actions:
-        print(
-            f"  smooth: interp={args.interp_factor}× → "
-            f"ema(α={args.ema_alpha}) → down={args.downsample_factor}×",
-            flush=True,
-        )
+    print("  actions: raw policy chunk (no server-side smooth or crop)", flush=True)
     print(flush=True)
 
     server = websockets.sync.server.serve(

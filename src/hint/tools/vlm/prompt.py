@@ -9,7 +9,6 @@ from __future__ import annotations
 import json
 import logging
 import re
-import time
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Literal
 
@@ -87,7 +86,6 @@ def generate_qwen_images(
         return_tensors="pt",
     ).to(runtime.model.device)
 
-    started = time.time()
     with PROFILER.section("grounding/qwen", cuda=True):
         with qwen_generate_context(runtime):
             generated_ids = runtime.model.generate(
@@ -98,14 +96,6 @@ def generate_qwen_images(
                 # object identity/category across identical scene resets.
                 do_sample=False,
             )
-    input_tokens = int(model_inputs.input_ids.shape[1])
-    _logger.info(
-        "[qwen-timing] generate: %.0f ms (in=%d new=%d/max=%d tok)",
-        (time.time() - started) * 1000.0,
-        input_tokens,
-        int(generated_ids.shape[1]) - input_tokens,
-        max_new_tokens,
-    )
     trimmed_ids = [
         output_ids[len(input_ids) :]
         for input_ids, output_ids in zip(model_inputs.input_ids, generated_ids)

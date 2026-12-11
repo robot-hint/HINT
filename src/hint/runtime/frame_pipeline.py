@@ -100,10 +100,12 @@ def get_current_frame_index() -> int:
 
 
 def _complete_task(task_state: TaskState) -> None:
+    already_cleared = task_state.target_block_id is None and task_state.target_placement_id is None
     task_state.target_block_id = None
     task_state.target_placement_id = None
     set_task_state(task_state)
-    _log_target_status(task_state)
+    if not already_cleared:
+        _log_target_status(task_state)
 
 
 def run_frame_pipeline(
@@ -128,7 +130,6 @@ def run_frame_pipeline(
         _complete_task(task_state)
         return image
 
-    _log_target_status(task_state)
     rendered = draw_pick_and_place(
         image=image,
         target_block=resolve_target_block(task_state),

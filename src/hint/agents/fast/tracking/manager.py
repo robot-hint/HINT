@@ -173,6 +173,51 @@ class TrackingManager:
             state.metadata.pop("tracking_frozen", None)
             state.metadata.pop("tracking_lost_reason", None)
 
+    def primary_cameras(self, decision: StageDecision) -> set[CameraName]:
+        """Cameras whose track this stage is allowed to paint."""
+        if global_render_mode(self.config) == "block_mask":
+            return set(decision.route.cameras)
+        return set(decision.route.cameras) - {GLOBAL_CAMERA}
+
+    def drop_unrouted_tracks(self, decision: StageDecision) -> None:
+        """On a stage change, forget tracks of cameras the new stage does not use.
+
+        free_move hides the wrist target and pre_contact occludes the global one,
+        so a kept track would be propagated from stale SAM2 memory on re-entry
+        instead of being re-grounded.
+        """
+        if not decision.stage_changed:
+            return
+        primary = self.primary_cameras(decision)
+        for camera, state in self.states.items():
+            if camera not in primary and state.valid:
+                state.invalidate()
+
+    def needs_reasoning(
+        self,
+        decision: StageDecision,
+        prompt: str,
+        *,
+        subtask_advanced: bool = False,
+    ) -> bool:
+        """Whether the current decision needs a slow grounding pass.
+
+        A stage change by itself is not enough: selective mode keeps the live
+        track when the phrase and every routed camera are still valid.
+        """
+        if subtask_advanced:
+            return True
+        primary = self.primary_cameras(decision)
+        for camera in primary:
+            state = self.states[camera]
+            if not state.valid:
+                return True
+            if state.prompt is not None and state.prompt != prompt:
+                return True
+        if decision.stage_changed and decision.confirmed_stage == FREE_MOVE_STAGE:
+            return True
+        return self._free_move_grounding_pending and decision.confirmed_stage == FREE_MOVE_STAGE
+
     def apply_stage_decision(
         self,
         *,
@@ -184,7 +229,14 @@ class TrackingManager:
         verify_target: str | None = None,
         letter_padding: int = DEFAULT_RECOGNITION_PADDING,
         task_state: Any = None,
+        force: bool = False,
     ) -> None:
+        """Ground routed cameras for ``decision``.
+
+        ``force`` is the split ``/reason`` call: the free_move defer counter only
+        advances here, so without it the first call after a stage entry would
+        defer and ground nothing. It also lets the global camera use the VLM.
+        """
         # verify_target is preferred; target_letter kept as a compatibility alias.
         if verify_target is None:
             verify_target = target_letter
@@ -209,19 +261,14 @@ class TrackingManager:
                     image=global_image,
                 )
         grounding_cfg = self.config["grounding"]
-        block_mask_global = global_render_mode(self.config) == "block_mask"
-        if block_mask_global:
-            # Match offline block_mask: global tracks the object while the hand is
-            # empty and the destination once it is held, which is exactly the route.
-            primary_cameras = set(decision.route.cameras)
-        else:
-            # Legacy pick_place_fill: global uses bbox fill, wrists use SAM2 masks.
-            primary_cameras = set(decision.route.cameras) - {GLOBAL_CAMERA}
+        # block_mask tracks every routed camera, including global. Legacy
+        # pick_place_fill paints global from the rule fill and tracks wrists only.
+        primary_cameras = self.primary_cameras(decision)
         prompt_changed = any(
             self.states[camera].prompt is not None and self.states[camera].prompt != prompt
             for camera in primary_cameras
         )
-        defer_free_move_grounding = self._defer_free_move_grounding(decision)
+        defer_free_move_grounding = not force and self._defer_free_move_grounding(decision)
         if decision.stage_changed and decision.confirmed_stage == FREE_MOVE_STAGE:
             self._free_move_grounding_pending = True
         if decision.confirmed_stage != FREE_MOVE_STAGE:
@@ -295,7 +342,8 @@ class TrackingManager:
                 # call only fires on stage entry / target-letter change, so transient
                 # mask drops don't trigger a re-grounding storm.
                 allow_vlm = (
-                    camera != GLOBAL_CAMERA
+                    force
+                    or camera != GLOBAL_CAMERA
                     or decision.stage_changed
                     or prompt_changed
                     or self._free_move_grounding_pending

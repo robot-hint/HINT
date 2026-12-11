@@ -3,19 +3,22 @@
 extends: _base
 
 output:
-  root: /home/hzx3090/piper/reasonvla/ReasoningAgent/outputs
-  log_dir: /home/hzx3090/piper/reasonvla/ReasoningAgent/outputs/logs
+  root: /home/hzx3090/piper/HINT/outputs
+  log_dir: /home/hzx3090/piper/HINT/outputs/logs
   render_image: render_image/classify_IntentAgent_mixed_111
 
 task:
-  name: fruit_vegetable_bowl
+  name: fruit_vegetable
   plan_from_prompt: true
-  semantic_intent_injection: both
-  model_input_resolution: [224, 224]
-  output_resolution: [224, 224]
+
+visual_steering_interface:
+  mode: both
+  policy_input_resolution: [224, 224]
+  agent_output_resolution: [224, 224]
 
 subtask:
   enabled: true
+  pass_to_policy: false
   advance_on_return_to: free_move
   completion_stages: [dexterous_contact, transport_contact]
 
@@ -24,6 +27,8 @@ stage_aware:
   global_render_mode: block_mask
   free_move_grounding_delay_frames: 1
   stage_stability_frames: 1
+  # /pattern runs at ~15 Hz; a contact <-> free flicker would advance the subtask.
+  stage_stability_sec: 0.3
   progress_gate:
     mode: "off"
     start_threshold: 0.4
@@ -34,7 +39,7 @@ stage_aware:
 stage_source:
   mode: predict
   predict:
-    checkpoint: /mnt/hzx/data/ckpt/manipulation_pattern/joint_three_tasks/best.pt
+    checkpoint: /mnt/hzx/data/ckpt/stage/classify_mixed/best.pt
     device: cuda
     single_frame: true
 

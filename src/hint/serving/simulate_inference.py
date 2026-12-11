@@ -20,6 +20,8 @@ import argparse
 import base64
 import json
 import random
+import threading
+import time
 from pathlib import Path
 from typing import Protocol
 
@@ -120,6 +122,13 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--no-reset", action="store_true", help="Skip POST /reset before streaming.")
     parser.add_argument("--use-gt-stage", action="store_true", help="Send parquet stage_id_gt to /step as stage_output.")
+    parser.add_argument(
+        "--split-api",
+        action="store_true",
+        help="Replay /pattern in a background thread and /render on the main thread.",
+    )
+    parser.add_argument("--pattern-hz", type=float, default=15.0)
+    parser.add_argument("--render-hz", type=float, default=3.0)
     return parser.parse_args()
 
 
@@ -161,6 +170,139 @@ class _BufferedVideoReader:
         self._reader.release()
 
 
+def _run_split(args, paths: LeRobotPaths, episode: int, states, efforts, gt_stage, num_frames, out_dir: Path) -> None:
+    """Background /pattern plus sparse /render, to exercise the lock and the switch path."""
+    fps = float(paths.fps)
+    readers = _open_videos(paths, episode)
+    latest: dict = {"files": None, "state": None, "window": None, "frame": -1}
+    lock = threading.Lock()
+    stop = threading.Event()
+    rows: list[dict] = []
+    rows_lock = threading.Lock()
+    session = requests.Session()
+
+    def pattern_loop() -> None:
+        period = 1.0 / max(args.pattern_hz, 1.0)
+        last_stage = None
+        while not stop.is_set():
+            started = time.perf_counter()
+            with lock:
+                files, state, window, frame_idx = (
+                    latest["files"], latest["state"], latest["window"], latest["frame"],
+                )
+            if files is not None:
+                data = {
+                    "robot_state": json.dumps(state),
+                    "low_dim_window": json.dumps(window),
+                }
+                if args.task_instruction:
+                    data["prompt"] = args.task_instruction
+                try:
+                    response = session.post(
+                        f"{args.server}/pattern", files=files, data=data, timeout=args.timeout,
+                    )
+                    response.raise_for_status()
+                    result = response.json()
+                except Exception as exc:
+                    print(f"[pattern] {exc}", flush=True)
+                    result = None
+                if result is not None:
+                    stage = result.get("stage")
+                    changed = stage != last_stage and last_stage is not None
+                    last_stage = stage
+                    with rows_lock:
+                        rows.append({
+                            "kind": "pattern",
+                            "frame_index": frame_idx,
+                            "stage": stage,
+                            "stage_changed": bool(result.get("stage_changed")),
+                            "needs_reasoning": bool(result.get("needs_reasoning")),
+                            "gt_stage_id": int(gt_stage[frame_idx]),
+                        })
+                    if changed and result.get("needs_reasoning"):
+                        reason = session.post(
+                            f"{args.server}/reason",
+                            files=files,
+                            data={"robot_state": json.dumps(state)},
+                            timeout=args.timeout,
+                        )
+                        print(
+                            f"[reason] frame {frame_idx} stage {stage} status {reason.status_code}",
+                            flush=True,
+                        )
+            remaining = period - (time.perf_counter() - started)
+            if remaining > 0:
+                stop.wait(remaining)
+
+    thread = threading.Thread(target=pattern_loop, daemon=True)
+    thread.start()
+    render_every = max(1, int(round(fps / max(args.render_hz, 0.1))))
+    try:
+        if not args.no_reset:
+            first = {key: reader.read_jpeg() for key, reader in readers.items()}
+            session.post(
+                f"{args.server}/reset",
+                files={"image": ("global.jpg", first["images.global"], "image/jpeg")},
+                data={
+                    "robot_state": json.dumps(states[0].tolist()),
+                    **({"prompt": args.task_instruction} if args.task_instruction else {}),
+                },
+                timeout=args.timeout,
+            ).raise_for_status()
+            for key, reader in readers.items():
+                if hasattr(reader, "push_back"):
+                    pass
+            # The first frame was consumed. Re-open so the replay starts at frame 0.
+            for reader in readers.values():
+                reader.release()
+            readers = _open_videos(paths, episode)
+        for frame_idx in range(num_frames):
+            frame_bytes = {key: reader.read_jpeg() for key, reader in readers.items()}
+            if any(payload is None for payload in frame_bytes.values()):
+                break
+            files = {
+                _CAMERA_FIELDS[key]: (f"{key}.jpg", payload, "image/jpeg")
+                for key, payload in frame_bytes.items()
+            }
+            start = max(0, frame_idx - 11)
+            window = np.concatenate(
+                [states[start:frame_idx + 1], efforts[start:frame_idx + 1]], axis=1
+            )
+            if len(window) < 12:
+                pad = np.repeat(window[:1], 12 - len(window), axis=0)
+                window = np.concatenate([pad, window], axis=0)
+            with lock:
+                latest["files"] = files
+                latest["state"] = states[frame_idx].tolist()
+                latest["window"] = window.astype(float).tolist()
+                latest["frame"] = frame_idx
+            if frame_idx % render_every == 0:
+                started = time.perf_counter()
+                response = session.post(
+                    f"{args.server}/render",
+                    files=files,
+                    data={"robot_state": json.dumps(states[frame_idx].tolist())},
+                    timeout=args.timeout,
+                )
+                elapsed = time.perf_counter() - started
+                with rows_lock:
+                    rows.append({
+                        "kind": "render",
+                        "frame_index": frame_idx,
+                        "status": response.status_code,
+                        "seconds": round(elapsed, 3),
+                    })
+                print(f"  render frame {frame_idx:4d} {response.status_code} {elapsed:.2f}s", flush=True)
+            time.sleep(1.0 / fps)
+    finally:
+        stop.set()
+        thread.join(timeout=2.0)
+        for reader in readers.values():
+            reader.release()
+    (out_dir / "split_events.json").write_text(json.dumps(rows, indent=2) + "\n", encoding="utf-8")
+    print(f"[*] split replay wrote {out_dir / 'split_events.json'}", flush=True)
+
+
 def main() -> None:
     args = parse_args()
     random.seed(args.seed)
@@ -182,6 +324,9 @@ def main() -> None:
 
     out_dir = Path(args.out_dir) / f"episode_{episode:06d}"
     out_dir.mkdir(parents=True, exist_ok=True)
+    if args.split_api:
+        _run_split(args, paths, episode, states, efforts, gt_stage, num_frames, out_dir)
+        return
 
     session = requests.Session()
     readers = _open_videos(paths, episode)

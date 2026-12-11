@@ -11,6 +11,7 @@ import base64
 import json
 import logging
 import os
+import time
 from io import BytesIO
 from typing import Literal
 
@@ -27,7 +28,15 @@ from hint.runtime.reset_pipeline import run_reset_pipeline
 from hint.tools.profiling import PROFILER
 from hint.core.task_types import TaskContext
 from hint.runtime.frame_pipeline import run_frame_pipeline
-from hint.runtime.pipeline import reset_stage_aware_runtime, run_stage_aware_frame_pipeline
+from hint.runtime.pipeline import (
+    PatternUpdate,
+    StageAwareStepResult,
+    reset_stage_aware_runtime,
+    run_pattern_update,
+    run_reasoning_update,
+    run_render_update,
+    run_stage_aware_frame_pipeline,
+)
 from hint.core.routing import MultiCameraFrame
 from hint.core.config_loader import load_reasoning_config
 from hint.core.runtime_options import injects_attention
@@ -42,6 +51,16 @@ from hint.tasks.base import plan_from_prompt_enabled
 from hint.tasks import get_task_handler
 
 router = APIRouter()
+
+
+class _SkipPatternAccessLog(logging.Filter):
+    # /pattern is polled at ~15 Hz by the client monitor.
+    def filter(self, record: logging.LogRecord) -> bool:
+        args = record.args
+        return not (isinstance(args, tuple) and len(args) >= 3 and args[2] == "/pattern")
+
+
+logging.getLogger("uvicorn.access").addFilter(_SkipPatternAccessLog())
 
 # Set in create_app when deploy.infer_mode == "background": a thread that tracks
 # the active-stage camera off the dagger image bus between sparse /step calls.
@@ -64,13 +83,13 @@ class SemanticGroundingResponse(BaseModel):
 class StepResponse(BaseModel):
     rendered_image: str = Field(
         ...,
-        description="Base64 encoded PNG bytes, resized to task.output_resolution (typically 224x224).",
+        description="Base64 encoded image bytes, resized to visual_steering_interface.agent_output_resolution.",
     )
     rendered_images: dict[str, str] | None = Field(
         default=None,
         description=(
             "Optional per-camera base64 encoded PNG bytes for stage-aware multi-camera calls. "
-            "Always resized to task.output_resolution before encode."
+            "Always resized to visual_steering_interface.agent_output_resolution before encode."
         ),
     )
     stage: str | None = None
@@ -78,8 +97,16 @@ class StepResponse(BaseModel):
     instruction: str | None = Field(
         default=None,
         description=(
-            "Active subtask sentence for the policy, e.g. 'pick up the apple' "
-            "or 'place apple to the pink basket'. Aligns with LeRobot task text."
+            "Active subtask sentence, same text training writes to task_index: "
+            "'pick up the apple' in free_move and pre_contact, "
+            "'place apple to the pink basket' in dexterous_contact and transport_contact."
+        ),
+    )
+    pass_instruction_to_policy: bool = Field(
+        default=True,
+        description=(
+            "When true, the policy should use instruction as its prompt. "
+            "When false, subtask scheduling still runs but the policy keeps the episode prompt."
         ),
     )
     tracker_valid: dict[str, bool] | None = None
@@ -90,10 +117,45 @@ class StepResponse(BaseModel):
     semantic_intent_injection: str | None = Field(
         default=None,
         description=(
-            "How this frame injects semantic intent: 'highlighting' and 'both' return "
-            "painted RGB, 'attention' and 'both' populate semantic_grounding."
+            "visual_steering_interface.mode. highlighting and both paint RGB; "
+            "attention and both fill semantic_grounding; none keeps the resized "
+            "image and returns an all-zero attention matrix."
         ),
     )
+
+
+class PatternResponse(BaseModel):
+    stage: str | None = None
+    stage_id: int | None = None
+    stage_changed: bool = False
+    progress: float | None = None
+    cameras: list[str] = Field(default_factory=list)
+    needs_reasoning: bool = False
+    epoch: int = 0
+    instruction: str | None = None
+    prompt: str | None = None
+    pass_instruction_to_policy: bool = True
+
+
+class ReasonResponse(BaseModel):
+    status: str = Field(default="ok")
+    epoch: int = 0
+    needs_reasoning: bool = False
+    stage: str | None = None
+
+
+class RenderResponse(BaseModel):
+    rendered_image: str
+    rendered_images: dict[str, str]
+    stage: str | None = None
+    prompt: str | None = None
+    instruction: str | None = None
+    pass_instruction_to_policy: bool = True
+    epoch: int = 0
+    needs_reasoning: bool = False
+    semantic_grounding: dict[str, SemanticGroundingResponse | None] | None = None
+    semantic_intent_injection: str | None = None
+    timing_ms: dict[str, float] | None = None
 
 
 class ResetResponse(BaseModel):
@@ -241,7 +303,7 @@ def _parse_task_context(
     return TaskContext(instruction=instruction, payload=payload, source="api")
 
 
-# Wire format for /step rendered images. Frames are resized to task.output_resolution
+# Wire format for /step rendered images. Frames are resized to output_resolution
 # (default 224x224) before encode. PIL PNG encode of a 640x480 frame is
 # ~46 ms; JPEG q95 is ~0.8 ms (≈60x faster) and the policy is trained on AV1-
 # compressed (lossy) frames anyway, so JPEG is in-distribution. Override with
@@ -348,6 +410,7 @@ def step_route(
             stage=result.decision.confirmed_stage,
             prompt=result.prompt,
             instruction=result.instruction or None,
+            pass_instruction_to_policy=bool(result.metadata.get("pass_instruction_to_policy", True)),
             tracker_valid=result.tracker_valid,
             frame_id=frame_id,
             episode_id=result.metadata.get("episode_id"),
@@ -365,6 +428,182 @@ def step_route(
     encoded_image = _encode_image(policy_image)
     return StepResponse(
         rendered_image=encoded_image
+    )
+
+
+def _camera_frame(
+    global_image: UploadFile | None,
+    left_wrist_image: UploadFile | None,
+    right_wrist_image: UploadFile | None,
+) -> MultiCameraFrame:
+    named = {
+        "global": global_image,
+        "left_wrist": left_wrist_image,
+        "right_wrist": right_wrist_image,
+    }
+    if global_image is None:
+        raise HTTPException(status_code=400, detail="global_image is required")
+    return MultiCameraFrame(
+        {
+            camera: _load_image(file)
+            for camera, file in named.items()
+            if file is not None
+        }
+    )
+
+
+def _pattern_response(result: PatternUpdate | StageAwareStepResult) -> PatternResponse:
+    if isinstance(result, StageAwareStepResult):
+        return PatternResponse(
+            stage=result.decision.confirmed_stage,
+            stage_id=result.decision.stage_id,
+            cameras=list(result.decision.route.cameras),
+            instruction=result.instruction or None,
+            prompt=result.prompt or None,
+        )
+    return PatternResponse(
+        stage=result.decision.confirmed_stage,
+        stage_id=result.decision.stage_id,
+        stage_changed=result.decision.stage_changed,
+        progress=result.decision.progress,
+        cameras=[str(camera) for camera in result.output_cameras],
+        needs_reasoning=result.needs_reasoning,
+        epoch=result.epoch,
+        instruction=result.instruction or None,
+        prompt=result.prompt or None,
+        pass_instruction_to_policy=bool(result.metadata.get("pass_instruction_to_policy", True)),
+    )
+
+
+def _encode_rendered(result: StageAwareStepResult) -> RenderResponse:
+    output_resolution = normalize_model_input_resolution(
+        result.metadata.get("output_resolution") or result.metadata.get("model_input_resolution")
+    )
+    policy_images = {
+        camera: resize_policy_image(rendered, output_resolution)
+        for camera, rendered in result.rendered_images.items()
+    }
+    rendered_images = {camera: _encode_image(rendered) for camera, rendered in policy_images.items()}
+    global_b64 = rendered_images.get("global") or _encode_image(next(iter(policy_images.values())))
+    return RenderResponse(
+        rendered_image=global_b64,
+        rendered_images=rendered_images,
+        stage=result.decision.confirmed_stage,
+        prompt=result.prompt,
+        instruction=result.instruction or None,
+        pass_instruction_to_policy=bool(result.metadata.get("pass_instruction_to_policy", True)),
+        epoch=int(result.metadata.get("epoch") or 0),
+        needs_reasoning=bool(result.metadata.get("needs_reasoning", False)),
+        semantic_grounding=result.semantic_grounding,
+        semantic_intent_injection=result.metadata.get("semantic_intent_injection"),
+    )
+
+
+@router.post("/pattern", response_model=PatternResponse)
+def pattern_route(
+    global_image: UploadFile | None = File(None),
+    left_wrist_image: UploadFile | None = File(None),
+    right_wrist_image: UploadFile | None = File(None),
+    robot_state: str = Form(...),
+    effort: str | None = Form(None),
+    low_dim: str | None = Form(None),
+    low_dim_window: str | None = Form(None),
+    prompt: str | None = Form(None),
+    task_instruction: str | None = Form(None),
+) -> PatternResponse:
+    parsed_robot_state = _parse_robot_state(robot_state)
+    frames = _camera_frame(global_image, left_wrist_image, right_wrist_image)
+    with RUNTIME_LOCK:
+        result = run_pattern_update(
+            frames=frames,
+            robot_state=parsed_robot_state,
+            low_dim=_resolve_low_dim(parsed_robot_state, effort, low_dim),
+            low_dim_window=_parse_low_dim_window(low_dim_window),
+            task_instruction=_resolve_episode_prompt(prompt, task_instruction),
+        )
+    return _pattern_response(result)
+
+
+@router.post("/reason", response_model=ReasonResponse)
+def reason_route(
+    global_image: UploadFile | None = File(None),
+    left_wrist_image: UploadFile | None = File(None),
+    right_wrist_image: UploadFile | None = File(None),
+    robot_state: str = Form(...),
+) -> ReasonResponse:
+    parsed_robot_state = _parse_robot_state(robot_state)
+    frames = _camera_frame(global_image, left_wrist_image, right_wrist_image)
+    with RUNTIME_LOCK:
+        try:
+            pattern = run_reasoning_update(frames=frames, robot_state=parsed_robot_state)
+        except RuntimeError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+    return ReasonResponse(
+        epoch=pattern.epoch,
+        needs_reasoning=pattern.needs_reasoning,
+        stage=pattern.decision.confirmed_stage,
+    )
+
+
+@router.post("/render", response_model=RenderResponse)
+def render_route(
+    global_image: UploadFile | None = File(None),
+    left_wrist_image: UploadFile | None = File(None),
+    right_wrist_image: UploadFile | None = File(None),
+    robot_state: str = Form(...),
+    model_input_resolution: str | None = Form(None),
+) -> RenderResponse:
+    t_route = time.perf_counter()
+    parsed_robot_state = _parse_robot_state(robot_state)
+    frames = _camera_frame(global_image, left_wrist_image, right_wrist_image)
+    decode_ms = (time.perf_counter() - t_route) * 1000.0
+    try:
+        requested = (
+            normalize_model_input_resolution(model_input_resolution)
+            if model_input_resolution is not None
+            else None
+        )
+    except (TypeError, ValueError, json.JSONDecodeError) as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    t_wait = time.perf_counter()
+    with RUNTIME_LOCK:
+        t_locked = time.perf_counter()
+        try:
+            result = run_render_update(
+                frames=frames,
+                robot_state=parsed_robot_state,
+                model_input_resolution=requested,
+            )
+        except RuntimeError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+    t_encode = time.perf_counter()
+    response = _encode_rendered(result)
+    t_end = time.perf_counter()
+    step_timing = result.metadata.get("timing_ms") or {}
+    response.timing_ms = {
+        "decode": decode_ms,
+        "lock_wait": (t_locked - t_wait) * 1000.0,
+        "sam2": float(step_timing.get("sam2", 0.0)),
+        "paint": float(step_timing.get("paint", 0.0)),
+        "encode": (t_end - t_encode) * 1000.0,
+        "total": (t_end - t_route) * 1000.0,
+    }
+    _log_policy_frame(result)
+    return response
+
+
+def _log_policy_frame(result: StageAwareStepResult) -> None:
+    decision = result.decision
+    progress = "n/a" if decision.progress is None else f"{decision.progress:.3f}"
+    routed = ",".join(
+        f"{camera}:{'ok' if result.tracker_valid.get(camera) else 'lost'}"
+        for camera in decision.route.cameras
+    ) or "none"
+    print(
+        f"[policy] stage={decision.confirmed_stage} (id={decision.stage_id}) "
+        f"progress={progress} | prompt={result.prompt!r} | instruction={result.instruction!r} "
+        f"| tracks={routed}",
+        flush=True,
     )
 
 

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import time
 from dataclasses import dataclass, replace
 from typing import Any
 
@@ -155,18 +156,23 @@ class StageStabilizer:
         *,
         default_stage_id: int,
         stable_frames: int = 3,
+        stable_sec: float = 0.0,
         progress_gate: ProgressGate | None = None,
         gated_stage_ids: frozenset[int] | None = None,
         gated_transitions: frozenset[tuple[int, int]] | None = None,
     ) -> None:
         self.default_stage_id = int(default_stage_id)
         self.stable_frames = max(1, int(stable_frames))
+        # Wall-clock hold on top of the frame count, so the debounce does not
+        # shrink when the classifier is called more often (15 Hz /pattern vs ~3 Hz /step).
+        self.stable_sec = max(0.0, float(stable_sec))
         self.progress_gate = progress_gate or ProgressGate()
         self.gated_stage_ids = gated_stage_ids
         self.gated_transitions = gated_transitions
         self.confirmed_stage_id = self.default_stage_id
         self._candidate_stage_id: int | None = None
         self._candidate_count = 0
+        self._candidate_since: float | None = None
         self._confirmed_progress: float | None = None
         self._pending_confirmed_progress: float | None = None
         self._pending_candidate_progress: float | None = None
@@ -179,6 +185,7 @@ class StageStabilizer:
     def _clear_candidate(self) -> None:
         self._candidate_stage_id = None
         self._candidate_count = 0
+        self._candidate_since = None
         self._pending_confirmed_progress = None
         self._pending_candidate_progress = None
 
@@ -256,11 +263,13 @@ class StageStabilizer:
                     self._confirmed_progress = progress
             return self.confirmed_stage_id, False
 
+        now = time.monotonic()
         if stage_id == self._candidate_stage_id:
             self._candidate_count += 1
         else:
             self._candidate_stage_id = stage_id
             self._candidate_count = 1
+            self._candidate_since = now
             self._pending_confirmed_progress = None
             self._pending_candidate_progress = None
 
@@ -268,6 +277,8 @@ class StageStabilizer:
             self._observe_progress(output, stage_id)
 
         if self._candidate_count < self.stable_frames:
+            return self.confirmed_stage_id, False
+        if self._candidate_since is not None and now - self._candidate_since < self.stable_sec:
             return self.confirmed_stage_id, False
         if self._gate_applies(stage_id) and not self._gate_allows(output):
             if not self._gate_override_due():
@@ -295,6 +306,7 @@ class ManipulationPatternRouter:
     def __init__(self, config: dict[str, Any]) -> None:
         self.registry = StageRegistry.from_config(config)
         stable_frames = int(config["stage_aware"]["stage_stability_frames"])
+        stable_sec = float(config["stage_aware"].get("stage_stability_sec", 0.0) or 0.0)
         gate = ProgressGate.from_config(config)
         gated_stage_ids: frozenset[int] | None = None
         gated_transitions: frozenset[tuple[int, int]] | None = None
@@ -314,6 +326,7 @@ class ManipulationPatternRouter:
         self.stabilizer = StageStabilizer(
             default_stage_id=self.registry.default_stage_id,
             stable_frames=stable_frames,
+            stable_sec=stable_sec,
             progress_gate=gate,
             gated_stage_ids=gated_stage_ids,
             gated_transitions=gated_transitions,

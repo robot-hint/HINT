@@ -47,6 +47,27 @@ def bbox_to_patch_attention_map(
     return np.clip(weights, 0.0, 1.0).astype(np.float32), model_bbox
 
 
+def zero_attention_payload(
+    model_input_resolution: tuple[int, int] = DEFAULT_MODEL_INPUT_RESOLUTION,
+) -> dict[str, Any]:
+    """All-zero ViT attention matrix used when visual steering is off."""
+    resolution = normalize_model_input_resolution(model_input_resolution)
+    grid_height, grid_width = patch_grid_shape(resolution)
+    attention_map = np.zeros((grid_height, grid_width), dtype=np.float32)
+    return {
+        "spatial_encoding": "vit_patch_attention",
+        "attention_map": attention_map.tolist(),
+        "grid_size": [grid_height, grid_width],
+        "model_input_resolution": list(resolution),
+        "patch_size": [VIT_PATCH_SIZE, VIT_PATCH_SIZE],
+        "model_bbox_xyxy": None,
+        "valid": False,
+        "source_size": list(resolution),
+        "grounding_method": "none",
+        "temporal_age": 0,
+    }
+
+
 def patch_attention_payload(
     bbox_xyxy: Sequence[float] | None,
     *,
