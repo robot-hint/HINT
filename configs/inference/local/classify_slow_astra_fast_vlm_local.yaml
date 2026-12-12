@@ -2,8 +2,12 @@
 # Supply the actual model ID and endpoint offered by your deployment.
 extends: classify_slow_qwen_fast_vlm_local
 
+subtask:
+  pass_to_policy: true
+
 agents:
   slow:
+    plan_grounding: first
     model:
       backend: online_vlm
       api: chat_completions

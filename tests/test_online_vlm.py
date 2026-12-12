@@ -122,7 +122,7 @@ def test_joint_sync_and_split_share_target_and_version(episode):
     model, state, inputs = episode
     step = pipeline.run_stage_aware_frame_pipeline
     first = step(**inputs, stage_id=1)
-    assert first.metadata["subtask"] == first.instruction == STEPS[0]["subtask"]
+    assert first.metadata["subtask"] == first.instruction == "pick up the teal piece"
     assert first.prompt == "teal piece" and first.tracker_valid["global"]
     assert pipeline.get_runtime().tracker_manager.states["global"].bbox_xyxy == (10, 10, 50, 30)
     repeat = step(**inputs, stage_id=1)
@@ -134,16 +134,16 @@ def test_joint_sync_and_split_share_target_and_version(episode):
     assert wrist.metadata["intent_version"] == repeat.metadata["intent_version"] == first.metadata["intent_version"]
     assert model.generate.call_args.args[1].startswith("Tightly box")
     place = step(**inputs, stage_id=6)
-    assert place.prompt == "black slot" and place.instruction == first.instruction
+    assert place.prompt == "black slot" and place.instruction == "place teal piece to the black slot"
     model.generate.return_value = json.dumps([PLACE_BOX, INSERT])
     pick = step(**inputs, stage_id=1)
     assert state.progress_idx == 1 and pick.prompt == "gold pin"
-    assert pick.instruction == "Insert gold pin into teal hole"
+    assert pick.instruction == "pick up the gold pin"
     assert pick.metadata["event"] == "subtask_completed"
     assert pipeline.get_runtime().tracker_manager.states["global"].bbox_xyxy == (60, 20, 90, 35)
     context = json.loads(model.generate.call_args.args[1].split("Input: ")[1])
-    assert context["target"] == "gold pin" and context["subtask"] == STEPS[1]["subtask"]
-    assert context["completed_transfers"] == [first.instruction]
+    assert context["target"] == "gold pin" and context["subtask"] == "pick up the gold pin"
+    assert context["completed_objects"] == ["teal piece"]
     last = step(**inputs, stage_payload={"stage_id": 6, "event": "subtask_completed"})
     assert state.progress_idx == 2 and not last.instruction
     assert model.generate.call_count == 4
@@ -155,7 +155,7 @@ def test_execution_failure_retries_same_model_subtask(episode):
     step(**inputs, stage_id=6)
     retry = step(**inputs, stage_payload={"stage_id": 1, "execution_failed": True})
     assert state.progress_idx == 0 and retry.prompt == "teal piece"
-    assert retry.instruction == STEPS[0]["subtask"]
+    assert retry.instruction == "pick up the teal piece"
     assert '"execution_failed": true' in model.generate.call_args.args[1]
 
 
@@ -165,7 +165,9 @@ def test_loss_during_return_to_global_is_not_completion(episode):
     place = step(**inputs, stage_id=6)
     retry = step(**inputs, stage_payload={"stage_id": 1, "event": "grounding_lost"})
     assert retry.metadata["event"] == "grounding_lost" and not retry.metadata["subtask_advanced"]
-    assert state.progress_idx == 0 and retry.instruction == place.instruction
+    assert place.instruction == "place teal piece to the black slot"
+    assert state.progress_idx == 0 and retry.instruction == "pick up the teal piece"
+    assert retry.prompt == "teal piece"
     assert model.generate.call_args.args[1].startswith("Tightly box")
 
 
@@ -205,7 +207,7 @@ def test_model_plan_drives_policy_even_before_grounding(episode):
     runtime.ensure_loaded()
     runtime.config["stage_aware"]["free_move_grounding_delay_frames"] = 1
     pattern = pipeline.run_pattern_update(**inputs, stage_id=1)
-    assert pattern.instruction == STEPS[0]["subtask"]
+    assert pattern.instruction == "pick up the teal piece"
     assert pattern.metadata["pass_instruction_to_policy"]
     assert pattern.defer_grounding and not pattern.needs_reasoning
     assert pipeline.run_pattern_update(**inputs, stage_id=1).needs_reasoning
@@ -251,7 +253,7 @@ def test_astra_router_config_plans_and_grounds_first_pick(path, task, predict):
     model.generate.assert_not_called()
     state = slow.initialize(image=image, dino_client=None, task_context=TaskContext(GOAL))
     assert state.target_labels == ["teal piece"]
-    assert state.metadata["model_subtasks"] == [STEPS[0]["subtask"]]
+    assert state.target_placements == ["black slot"]
     assert state.metadata["global_seeds"][0]["object_to_pick"]["box"] == BOX
     model.generate.return_value = "invalid"
     with pytest.raises(backend.OnlineVLMError, match="JSON"):
@@ -270,7 +272,7 @@ def test_rejected_box_preserves_model_plan(episode, box):
     model.generate.return_value = json.dumps(box)
     result = pipeline.run_stage_aware_frame_pipeline(**inputs, stage_id=1)
     assert not result.tracker_valid["global"]
-    assert result.instruction == STEPS[0]["subtask"]
+    assert result.instruction == "pick up the teal piece"
     assert result.prompt == "teal piece" and model.generate.call_count == 1
 
 
@@ -312,10 +314,10 @@ def test_plan_supplies_first_global_box_across_reset_and_step(episode, mode):
     state, planner = _joint_state(mode, reply, image)
     session_state.set_task_state(state)
     planner.generate.assert_called_once()
-    assert state.metadata["model_subtasks"] == [STEPS[0]["subtask"], "Insert gold pin into teal hole"]
+    assert state.target_placements == ["black slot", "teal hole"]
     step = pipeline.run_stage_aware_frame_pipeline
     first = step(**inputs, stage_id=1)
-    assert first.instruction == STEPS[0]["subtask"] and first.prompt == "teal piece"
+    assert first.instruction == "pick up the teal piece" and first.prompt == "teal piece"
     track = pipeline.get_runtime().tracker_manager.states["global"]
     assert track.bbox_xyxy == (10, 10, 50, 30)
     model.generate.assert_not_called()
@@ -378,7 +380,7 @@ def test_pick_place_monitor_switches_joint_boxes(episode):
     ]
     step = pipeline.run_stage_aware_frame_pipeline
     model.generate.side_effect = [
-        json.dumps([PLACE_BOX, "Put [teal piece] into [left slot]"]), json.dumps([BOX, INSERT]),
+        json.dumps([PLACE_BOX, ["wrong name", "left slot"]]), json.dumps([BOX, ["gold pin", "teal hole"]]),
     ]
     for prompt, box in [("teal piece", (10, 10, 50, 30)), ("left slot", (60, 20, 90, 35)),
                         ("gold pin", (10, 10, 50, 30))]:
@@ -388,6 +390,10 @@ def test_pick_place_monitor_switches_joint_boxes(episode):
     contexts = [json.loads(c.args[1].split("Input: ")[1]) for c in model.generate.call_args_list]
     assert [c["target_role"] for c in contexts] == ["destination", "object_to_pick"]
     assert state.progress_idx == 1 and state.target_placements[0] == "left slot"
+    assert state.target_labels[0] == "teal piece"
+    assert [call.args[0].instruction for call in runtime.fast_agent.monitor.update.call_args_list] == [
+        "pick up the teal piece", "pick up the teal piece", "place teal piece to the left slot"
+    ]
 
 
 def test_delayed_switch_is_consumed_once_and_locks_new_target(episode):
@@ -409,7 +415,7 @@ def test_delayed_switch_is_consumed_once_and_locks_new_target(episode):
     model.generate.assert_not_called()
     model.generate.return_value = json.dumps([BOX, "Insert [right pin] into [round slot]"])
     result = reason(**inputs)
-    assert result.prompt == "right pin" and result.instruction == "Insert right pin into round slot"
+    assert result.prompt == "right pin" and result.instruction == "pick up the right pin"
     assert result.metadata["intent_version"] == session_state.session_identity()[1]
     assert result.metadata["subtask"] == result.instruction
     assert not result.needs_reasoning and pattern_response(result).reasoning_request is None
@@ -434,11 +440,85 @@ def test_retry_after_joint_call_only_grounds(episode, answer):
     payload = {"stage_id": 1, "event": "subtask_completed"}
     switched = step(**inputs, stage_payload=payload)
     assert not switched.tracker_valid["global"] and state.progress_idx == 1
-    assert switched.instruction == ("Insert gold pin into teal hole" if answer == json.dumps([None, INSERT])
-                                    else STEPS[1]["subtask"])
+    assert switched.instruction == "pick up the gold pin"
     step(**inputs, stage_payload=payload)
     model.generate.assert_called_once()
     retry = step(**inputs, stage_payload=payload)
     assert retry.tracker_valid["global"] and state.progress_idx == 1
     assert model.generate.call_args.args[1].startswith("Tightly box")
     assert retry.instruction == switched.instruction
+
+
+@pytest.mark.parametrize("task,pair,pick,place,ground,mode", [
+    ("classify", ["tomato", "pink basket"], "pick up the tomato",
+     "place tomato to the pink basket", "highest back rim", "sam2"),
+    ("letter", ["b", "slot 2 of 4"], "pick up the b letter block",
+     "place b to the target placement area", "whole letter block", "area_placement"),
+    ("peg_in_hole", ["blue peg", "round hole"], "pick up the blue peg",
+     "place blue peg to the round hole", "matching hole", "sam2"),
+])
+def test_task_specific_online_plan(task, pair, pick, place, ground, mode):
+    from hint.tasks.operations import online_instruction
+
+    cfg = load_reasoning_config(f"configs/data/{task}_slow_astra_fast_router.yaml")
+    model = Mock()
+    model.generate.return_value = json.dumps([BOX, pair])
+    slow = SlowAgent(cfg, model=model)
+    state = slow.initialize(image=Image.new("RGB", (100, 50)), dino_client=None, task_context=TaskContext(GOAL))
+    assert ground in model.generate.call_args.args[1]
+    assert online_instruction(state, 0, "free_move") == pick
+    assert online_instruction(state, 0, "transport_contact") == place
+    assert slow.joint.spec.resolve_segment_render_mode(
+        state, camera="global", stage_name="transport_contact"
+    ) == mode
+
+
+@pytest.mark.parametrize("host", ["local", "remote"])
+def test_astra_classify_monitor_passes_short_instructions_to_policy(host):
+    cfg = load_reasoning_config(f"configs/inference/{host}/classify_slow_astra_fast_vlm_{host}.yaml")
+    assert cfg["subtask"]["pass_to_policy"]
+    assert cfg["agents"]["slow"]["plan_grounding"] == "first"
+    assert cfg["agents"]["fast"]["mode"] == "pick_place"
+    assert cfg["tracker"]["backend"] == "sam2_memory"
+
+
+def test_whole_basket_rule_applies_to_reacquisition():
+    from hint.agents.slow.semantic_grounder.online_vlm import ground_target
+    from hint.tasks.spec import load_task_spec
+
+    ask = Mock(side_effect=[None, BOX])
+    rules = load_task_spec("fruit_vegetable").online_vlm["ground"]
+    ground_target(Image.new("RGB", (100, 50)), {"target": "pink basket"},
+                  ask=ask, max_area=.5, localized=True, rules=rules)
+    assert ask.call_count == 2
+    assert all("highest back rim" in c.args[1] for c in ask.call_args_list)
+
+
+@pytest.mark.parametrize("task,fast_flag", [
+    ("classify", "use_gripper"), ("letter", "wait_for_retreat"), ("peg_in_hole", "contact_tracking")
+])
+def test_remote_monitor_dataset_settings(task, fast_flag):
+    cfg = load_reasoning_config(f"configs/inference/remote/{task}_slow_astra_fast_vlm_remote.yaml")
+    assert cfg["agents"]["fast"][fast_flag]
+    assert cfg["agents"]["fast"]["mode"] == "pick_place"
+    assert cfg["agents"]["slow"]["model"]["api"] == "responses"
+    assert cfg["stage_source"]["predict"] is None
+    assert cfg["visual_steering_interface"]["mode"] == "both"
+    assert cfg["tracker"]["backend"] == "sam2_memory"
+
+
+def test_monitor_export_splits_on_reacquisition_view_action_and_loss():
+    from hint.dataset_export.monitor import segments
+
+    rows = [
+        dict(frame=i * 3, camera=cam, action=a, calls=calls, valid=valid)
+        for i, (cam, a, calls, valid) in enumerate([
+            ("global", 0, 0, True), ("global", 0, 0, True), ("global", 0, 1, True),
+            ("left_wrist", 0, 1, True), ("global", 1, 1, True), ("global", 2, 1, False),
+            ("global", 2, 1, True), ("global", 3, 0, True),
+        ])
+    ]
+    record = dict(rows=rows, stop_frame=24, length=30)
+    assert list(segments(record)) == [(0, 6), (2, 9), (3, 12), (4, 15), (6, 21), (7, 24)]
+    # With no completion signal the last active segment reaches the video end.
+    assert list(segments(dict(record, stop_frame=21)))[-1] == (7, 30)

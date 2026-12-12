@@ -33,6 +33,9 @@ class VLMMonitor:
     def __init__(self, config, *, model=None):
         self.cfg = config["agents"]["fast"]
         self.use_gripper = self.cfg.get("use_gripper", True)
+        self.require_opening_edge = self.cfg.get("require_opening_edge", False)
+        if not isinstance(self.require_opening_edge, bool):
+            raise ValueError("require_opening_edge must be a boolean")
         self.use_force = self.cfg.get("use_force", False)
         self.contact_tracking = self.cfg.get("contact_tracking", False)
         self.wait_for_retreat = self.cfg.get("wait_for_retreat", False)
@@ -73,6 +76,7 @@ class VLMMonitor:
         self.key = None
         self.previous_window: ProprioWindow | None = None
         self.reached = [False, False]
+        self.ready_to_open = np.full(2, not self.require_opening_edge)
         self.failed = False
         self.camera = GLOBAL_CAMERA
         self.progress = 0.
@@ -209,10 +213,17 @@ class VLMMonitor:
                     self.reached[arm] = True
         widths = vec[[6, 13]]
         threshold = self.cfg.get("open_width", .04)
+        # A parked, already open gripper is not evidence of a new grasp.
+        # Arm each side independently after observing it closed or opening.
+        if not placing and self.require_opening_edge:
+            self.ready_to_open |= widths < threshold
+            if dense is not None:
+                self.ready_to_open |= widths - dense[:, [6, 13]].min(axis=0) > .005
+        eligible = widths if placing else np.where(self.ready_to_open, widths, -np.inf)
         if not placing and not self.open_confirmed and self.arm is not None and widths[self.arm] < threshold:
             self._clear_opening()
-        if self.arm is None and (placing or max(widths) >= threshold):
-            self.arm = int(np.argmax(widths))
+        if self.arm is None and (placing or max(eligible) >= threshold):
+            self.arm = int(np.argmax(eligible))
             self.initial_width = widths[self.arm]
         arm = self.arm if self.arm is not None else int(np.argmax(widths))
         width = widths[arm]
@@ -260,6 +271,8 @@ class VLMMonitor:
                 self.pending_empty.clear()
         else:
             hand, hint, done = GLOBAL_CAMERA, "Both grippers are closed, still reaching.", False
+            if max(widths) >= threshold:
+                hint = "No new gripper opening detected."
         if self.style in {"state", "history"}:
             def joints(start):
                 return ",".join(f"{v:.0f}" for v in np.degrees(vec[start:start+6]))

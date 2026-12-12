@@ -4,6 +4,13 @@
 
 extends: fruit_vegetable
 name: fruit_vegetable_bowl
+online_vlm:
+  plan: >-
+    Sort the loose toy foods once each from left to right. Use one lowercase food
+    noun and the left bowl or right bowl specified by the goal. Tomato is a vegetable.
+  ground: >-
+    Include the entire food with its leaves or the entire bowl including its rim and walls.
+
 instruction: Sort fruits into the right bowl and vegetables into the left bowl.
 
 scene:

@@ -453,6 +453,12 @@ def understand_scene(
     else:
         blocks = detected_objects
 
+    merge = config.get("grounding", {}).get("merge_host_parts")
+    if merge:
+        from hint.agents.slow.semantic_grounder.robust import merge_host_part_detections
+
+        blocks = merge_host_part_detections(blocks=blocks, **merge)
+
     subtasks = _build_subtasks(
         layout=layout,
         blocks=blocks,

@@ -2,6 +2,15 @@
 
 name: peg_in_hole
 hooks: peg_in_hole
+online_vlm:
+  plan: >-
+    First move the selected rectangular block to the black rectangular slot.
+    Then place the specified shape peg in the matching hole. Use short lowercase
+    color and shape names with the object type, no articles or relative positions.
+  ground: >-
+    Box the full block or peg without its holder. For placement select only
+    the target slot or matching hole. Check circular, rectangular and L-shaped outlines.
+
 instruction: >
   Place the selected block into the black slot, then insert the matching peg
   into its hole.

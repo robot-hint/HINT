@@ -57,9 +57,11 @@ class Sam2VideoSegmentTracker:
     def track_segment(
         self,
         frames: list[Image.Image],
-        box_xyxy: BBoxXYXY,
+        box_xyxy: BBoxXYXY | None = None,
+        *,
+        initial_mask: np.ndarray | None = None,
     ) -> dict[int, np.ndarray]:
-        """Track ``box_xyxy`` (given at local frame 0) across ``frames``.
+        """Propagate a detection box or the online tracker’s first mask.
 
         Returns ``{local_frame_index: boolean mask}`` for every frame the
         predictor produced a mask for.
@@ -68,6 +70,8 @@ class Sam2VideoSegmentTracker:
 
         if not frames:
             return {}
+        if (box_xyxy is None) == (initial_mask is None):
+            raise ValueError("Specify one box or initial mask")
 
         masks: dict[int, np.ndarray] = {}
         with tempfile.TemporaryDirectory(prefix="sam2_seg_") as tmp_dir:
@@ -83,12 +87,13 @@ class Sam2VideoSegmentTracker:
                     video_path=str(tmp_path),
                     offload_video_to_cpu=True,
                 )
-                self.predictor.add_new_points_or_box(
-                    inference_state=state,
-                    frame_idx=0,
-                    obj_id=1,
-                    box=np.asarray(box_xyxy, dtype=np.float32),
-                )
+                if initial_mask is not None:
+                    self.predictor.add_new_mask(state, frame_idx=0, obj_id=1, mask=initial_mask)
+                else:
+                    self.predictor.add_new_points_or_box(
+                        inference_state=state, frame_idx=0, obj_id=1,
+                        box=np.asarray(box_xyxy, dtype=np.float32),
+                    )
                 for out_idx, _obj_ids, mask_logits in self.predictor.propagate_in_video(state):
                     mask = (mask_logits[0] > 0.0).squeeze().detach().cpu().numpy().astype(bool)
                     masks[int(out_idx)] = mask

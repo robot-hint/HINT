@@ -1,0 +1,13 @@
+extends: [peg_in_hole_slow_qwen_fast_router_remote, _astra_vlm]
+
+output:
+  render_image: render_image/peg_in_hole_astra_vlm
+
+task:
+  plan_from_prompt: true
+
+agents:
+  fast:
+    contact_tracking: true
+    use_force: true
+    min_grasp_width: 0.004

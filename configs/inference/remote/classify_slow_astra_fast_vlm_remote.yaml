@@ -1,0 +1,4 @@
+extends: [classify_slow_qwen_fast_router_remote, _astra_vlm]
+
+output:
+  render_image: render_image/classify_astra_vlm

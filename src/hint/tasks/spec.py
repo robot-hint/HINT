@@ -44,6 +44,7 @@ TASK_SPEC_KEYS = frozenset(
         "extends",
         "hooks",
         "instruction",
+        "online_vlm",
         "task_context",
         "plan",
         "scene",
@@ -154,6 +155,7 @@ _RENAMED_SCENE_KEYS = {
 }
 _RENAMED_ROLES = {"pick": "movable", "place": "placement"}
 _OPTIONAL_SECTIONS: tuple[tuple[str, frozenset[str]], ...] = (
+    ("online_vlm", frozenset({"plan", "ground"})),
     ("commitment", _COMMITMENT_KEYS),
     ("recognition", _RECOGNITION_KEYS),
     ("plan", _PLAN_KEYS),
@@ -637,6 +639,7 @@ class TaskSpec:
     strip_spatial_on_stages: tuple[str, ...] = ()
     settings: dict[str, Any] = field(default_factory=dict)
     instruction: str = ""
+    online_vlm: dict[str, str] = field(default_factory=dict)
     read_from: ReadFromSpec | None = None
     precise_ground: PreciseGroundSpec | None = None
     exclude_inside: tuple[str, ...] = ()
@@ -1640,6 +1643,7 @@ def spec_from_payload(payload: Mapping[str, Any]) -> TaskSpec:
         strip_spatial_on_stages=_tuple_of_str(commitment.get("strip_spatial_on")),
         settings=dict(payload.get("settings") or {}),
         instruction=instruction,
+        online_vlm=_section(payload, "online_vlm"),
         read_from=_build_read_from(payload.get("read_from")),
         precise_ground=_build_precise_ground(payload.get("precise_ground")),
         exclude_inside=exclude_inside,
@@ -1697,6 +1701,14 @@ def load_task_spec(name: str, *, spec_dir: Path | None = None) -> TaskSpec:
     spec = spec_from_payload(_load_yaml_tree(name, directory))
     _SPEC_CACHE[cache_key] = spec
     return spec
+
+
+def online_task_spec(name: str) -> TaskSpec:
+    """Use task vocabulary and rendering rules even when planning is remote."""
+    try:
+        return load_task_spec(name)
+    except FileNotFoundError:
+        return TaskSpec(name=name)
 
 
 def clear_spec_cache() -> None:

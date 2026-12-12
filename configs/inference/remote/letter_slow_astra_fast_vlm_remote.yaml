@@ -1,0 +1,8 @@
+extends: [letter_slow_qwen_fast_router_remote, _astra_vlm]
+
+output:
+  render_image: render_image/letter_astra_vlm
+
+agents:
+  fast:
+    wait_for_retreat: true

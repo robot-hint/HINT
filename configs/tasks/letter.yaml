@@ -8,6 +8,16 @@ name: letter
 hooks: letter
 instruction: Spell the word by placing each letter block on the board.
 
+online_vlm:
+  plan: >-
+    Read the word above the board or name the pictured object in English.
+    Spell it in order. Each object name is a single lowercase letter.
+    Use a separate block for each occurrence. Describe each destination as
+    "slot i of n" counting from the left in a centered row on the board.
+  ground: >-
+    Box the whole letter block, not just its printed glyph. For placement
+    box one block-sized area at the requested row position, excluding the rest of the board.
+
 scene:
   - key: letter_blocks
     role: movable

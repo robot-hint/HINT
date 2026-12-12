@@ -57,10 +57,23 @@ One scores the available camera IDs, the other scores progress digits 0 through 
   approach, occlusion and grasp. The default view is global. A frozen global
   track proposes a wrist using Qwen's scores. A gripper opening to at least
   40 mm proposes its own wrist. Both triggers use the same debounce.
+  The local sorting VLM preset enables `require_opening_edge`. A jaw
+  already open at the beginning of a pick must first drop below the
+  threshold or widen by more than 5 mm within the sensor window. This
+  prevents a parked hand from claiming the first pick.
 - On the opening handoff, SAM2 uses a box and a positive point between the
   fingers. The coordinates in `tracker.wrist_seed` assume the Piper mounts.
-  Set that key to `null` for uncalibrated mounts. A mask outside the configured
-  area range triggers slower semantic grounding.
+  Set that key to `null` for uncalibrated mounts. An implausible area or
+  a mask wider than `max_width_ratio` of the image triggers semantic
+  grounding in `/reason`. If the wrist loses its mask, `/render` can try
+  the local seed once per new wrist observation. A failed attempt leaves
+  `needs_reasoning` set. Rendering never calls the slow model.
+- The local sorting preset uses DINO and Qwen 8B for the initial scene.
+  Once a target is known, `/reason` can seed SAM2 without generating text.
+  `seed_transport_from_reset` reuses the basket box as a segmentation
+  prompt. Only a task declaring an area destination paints the box itself.
+  With `subtask.pass_to_policy` enabled, Piper receives the active pick
+  or place instruction as its policy prompt.
 - Progress is a display estimate. Joint motion within a sensor window
   enables the median of the last three visual scores to advance progress.
   Confirmed opening, alignment and release bound the estimate. No expected
@@ -222,12 +235,12 @@ for task in sorting spelling; do
     --out "outputs/${task}_10hz.json"
 done
 for flag in --use-force --no-use-force; do
-  python scripts/eval_vlm_router.py --task peg_in_hole --config "$PEG_VLM_CONFIG" --stride 3 "$flag" \
+  python scripts/eval_vlm_router.py --task peg_in_hole --stride 3 "$flag" \
     --out "outputs/peg_${flag}_10hz.json"
 done
 ```
 
-Set `PEG_VLM_CONFIG` to a pick/place VLM configuration for insertion.
+The peg replay uses the remote Astra + VLM preset for the Fast monitor. Override it with `--config`.
 The replay reads the dataset paths and validation IDs from the joint
 checkpoint's `config.json` and `split.json`. Use `--config` to override
 the task default, for example to run the original sorting configuration
@@ -423,7 +436,11 @@ For a Chat Completions endpoint use `api: chat_completions`. The existing
 asks for a short label. Use `extra_body` for provider-specific settings.
 
 With `backend: online_vlm`, the slow agent uses `OnlineVLMJoint` by default.
-The Astra configurations bypass the local task manager and its task templates.
+Astra chooses the ordered object and destination pairs. The local task manager
+does no planning. Each task YAML supplies `online_vlm.plan` and `online_vlm.ground`.
+The policy and Fast VLM share the short sentences from `commitment.policy_free`
+and `commitment.policy_contact`. For example, `["tomato", "pink basket"]`
+produces `pick up the tomato` followed by `place tomato to the pink basket`.
 
 Set `agents.slow.plan_grounding` in the inference or export config to control
 what the model returns with the full plan at reset. Later requests are
@@ -437,10 +454,12 @@ selected by the fast agent's events in all three modes.
 
 Use `configs/inference/local/classify_slow_astra_fast_router_local.yaml` to try
 `first`. In both joint modes, `POST /reset` returns `status` and an ordered
-`subtasks` array. Each item has `instruction`, `object_to_pick`, `destination`
+`subtasks` array. Each item has a pick `instruction`, a `place_instruction`,
+`object_to_pick`, `destination`
 and optional `pick_box` and `destination_box` fields in global image coordinates
-`[x1, y1, x2, y2]` normalized to 0–1000. The model marks the two targets
-within each command. The server strips those markers for the policy.
+`[x1, y1, x2, y2]` normalized to 0–1000. The first routed frame uses the box to seed SAM2.
+For classification the mask covers the whole visible basket including its walls.
+Letter slots use the task's fixed placement area.
 The `separate` mode retains the status-only response.
 
 The runtime compares the reset crop with the current global crop at 8×8
@@ -451,20 +470,20 @@ Tracking loss or execution failure discards the remaining boxes.
 
 1. At `/reset`, send a global image and the original goal in `prompt` or
    `task_context.instruction`. The model chooses the number and order of
-   transfers, the action sentence and both targets. The server rejects
+   transfers and both targets for each transfer. The server rejects
    missing goals with HTTP 400 and unusable model plans with HTTP 502.
 2. The runtime stores the plan in `TaskState`. A confirmed switch schedules
    one joint call on the next routed image. Astra receives the goal, completed
-   transfers, draft instruction and current role. It returns one updated
-   instruction with both target names and a box for the current role. Only
-   that transfer is updated. Its reset boxes are discarded.
+   objects, active pair, instruction and current role. It returns the
+   pair and the box for that role. Placement preserves the held object's
+   name. The reset boxes for that transfer are discarded.
 3. The pick/place monitor confirms both pick → place and place → next pick.
    Only the latter advances the transfer index. The stage router confirms
    a transfer on explicit completion or when the cursor advances after
    contact. An ordinary stage change can switch the visual target to the
-   destination while keeping the same instruction.
+   destination and publish the place instruction.
 4. Offline export uses recorded stages to advance the same plan and writes
-   the model sentence for each frame to `meta/frame_instructions/` and the
+   the active pick or place sentence for each frame to `meta/frame_instructions/` and the
    dataset task index.
 
 | Fast event or state | Pending `reasoning_request` | Effect |

@@ -210,8 +210,11 @@ def _commit_action(runtime, prep, low_dim, low_dim_window):
         tracker.reset()
         if changed and event == Event.CONTINUE:
             event = Event.VIEW_CHANGED
-            if observed.camera == observed.open_wrist:
-                tracker.states[observed.camera].metadata["gripper_open"] = True
+    if (event in (Event.CONTINUE, Event.VIEW_CHANGED) and not manager.placing
+            and observed.camera == observed.open_wrist and not runtime.slow_agent.joint):
+        # The wrist can be selected before opening, or lost later during
+        # approach. Make one new local seed available per monitor observation.
+        tracker.states[observed.camera].metadata["gripper_open"] = True
 
     decision = _action_decision(manager.placing, cameras, progress)
     joint = runtime.slow_agent.joint
@@ -426,7 +429,9 @@ def _ground_joint(runtime, pattern, images, task_state):
         )
         if request == ReasoningRequest.PLAN_AND_GROUND:
             pattern.prompt = current_visual_target(task_state, pattern.decision.confirmed_stage)
-            pattern.instruction = task_state.metadata["model_subtasks"][task_state.progress_idx]
+            pattern.instruction = resolve_policy_instruction(
+                stage_name=pattern.decision.confirmed_stage, task_state=task_state,
+            )
             intent = commit_intent(task_state, instruction=pattern.instruction, target=pattern.prompt)
             pattern.metadata.update(
                 intent_version=intent.version, active_subtask=intent.instruction,
@@ -604,9 +609,16 @@ def run_render_update(
     )
     t_sam = time.perf_counter()
     with tracking_inference(synchronize=True):
-        runtime.tracker_manager.update_existing(
-            prep.images, active_cameras=pattern.output_cameras
-        )
+        tracker = runtime.tracker_manager
+        tracker.update_existing(prep.images, active_cameras=pattern.output_cameras)
+        for camera in pattern.output_cameras:
+            state = tracker.states[camera]
+            if not state.valid and state.metadata.get("gripper_open") and camera in prep.images:
+                tracker.ground_camera(
+                    camera=camera, image=prep.images[camera], prompt=pattern.prompt,
+                    frame_idx=pattern.frame_idx, stage_name=pattern.decision.confirmed_stage,
+                    task_state=prep.task_state, seed_only=True,
+                )
     sam_ms = (time.perf_counter() - t_sam) * 1000.0
     _refresh_reasoning(runtime, pattern)
     t_paint = time.perf_counter()

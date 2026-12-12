@@ -1,4 +1,7 @@
 # Shared slow agent for the Responses API. Supply OPENAI_API_KEY at runtime.
+subtask:
+  pass_to_policy: true
+
 agents:
   slow:
     plan_grounding: first

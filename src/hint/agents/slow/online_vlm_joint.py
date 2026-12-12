@@ -13,70 +13,46 @@ from hint.core.contracts import Event, ReasoningRequest
 from hint.core.routing import GLOBAL_CAMERA
 from hint.core.task_types import TaskContext, TaskState
 from hint.tasks.base import action_pattern_group
-from hint.tasks.operations import current_visual_target
+from hint.tasks.operations import current_visual_target, resolve_policy_instruction
+from hint.tasks.spec import online_task_spec
 from hint.tools.vlm.backend import OnlineVLMError, get_vlm_backend
 
 _logger = logging.getLogger(__name__)
-_PLAN = """Use the global camera image and the user's goal to plan the entire manipulation task.
-Infer the number and order of steps from the goal and scene. Use one step per object transfer,
-including insertion. Keep picking and placing the same object together. Identify visible objects
-by distinctive color, shape and position. Each subtask is a self-contained robot instruction
-naming the object and its destination. Preserve the language of the goal.
-Return only JSON {"subtasks":[{"subtask":"...", "object_to_pick":"...", "destination":"..."}]}.
-Goal: """
-_JOINT = (
-    "Plan the whole manipulation from this global image. Return only compact JSON. "
-    "One short standalone command per transfer in the goal language. In each command "
-    "enclose the pick object and destination in square brackets, once each in that order. "
-    "Include distinguishing colors, shapes and positions. For spelling include letter, "
-    "color and row position. {}Boxes are [x1,y1,x2,y2] normalized 0–1000, excluding "
-    "holders. Use null if unclear. Goal: "
-)
 _PLANS = {
-    "separate": _PLAN,
-    "first": _JOINT.format(
-        'Return [box,"Put [object] in [destination].",...]. Start with the tight box '
-        'of the FIRST pick object only, then all commands. '
-    ),
-    "all": _JOINT.format(
-        'Return one row per transfer: [["Put [object] in [destination].",pick_box,destination_box],...]. '
-        'Box only currently visible stationary targets. Use null if a target must move '
-        'before it becomes the destination. '
-    ),
+    "separate": 'Return [[object,destination], ...].',
+    "first": 'Return [first_pick_box,[object,destination], ...]. Only box the first object.',
+    "all": 'Return [[[object,destination],pick_box,destination_box], ...]. Use null for moving targets.',
 }
-_NEXT = """The previous action is complete. Decide the active subtask using the goal, draft
-instruction and current camera image. Keep the transfer order. For destination, the object
-is already held. Specify where to place it. For object_to_pick, identify the next object.
-Return only JSON [box,"Place [object] into [destination]."] with exactly one command in
-the goal language. Mark both targets in brackets, object first. Box only the requested
-target_role in this image, excluding holders. Use tight [x1,y1,x2,y2] normalized 0–1000,
-or null for the box if the target is unclear.
-Input: """
+_BOX = "Each box is [x1,y1,x2,y2] normalized 0–1000 over this image, or null if unclear."
+_NEXT = """The previous action completed. Confirm the active pair in the current image.
+Keep the planned order and the identity of any held object. Box only target_role.
+Return only JSON [box,[object,destination]] using short names without articles."""
 
 
-def _parse_command(command):
-    targets = re.findall(r"\[([^\[\]]+)\]", command) if isinstance(command, str) else []
-    if len(targets) != 2 or not all(t.strip() for t in targets):
-        raise OnlineVLMError("Expected two bracketed targets in the subtask instruction")
-    return dict(subtask=command.replace("[", "").replace("]", "").strip(),
-                object_to_pick=targets[0].strip(), destination=targets[1].strip())
+def _pair(value):
+    # Accept previously recorded bracketed transfer commands as well.
+    if isinstance(value, dict):
+        value = [value.get("object_to_pick"), value.get("destination")]
+    elif isinstance(value, str):
+        value = re.findall(r"\[([^\[\]]+)\]", value)
+    if not isinstance(value, list) or len(value) != 2 or not all(isinstance(v, str) and v.strip() for v in value):
+        raise OnlineVLMError("Expected a subtask with object and destination names")
+    return tuple(v.strip() for v in value)
 
 
 def _unpack_steps(result, mode):
-    if mode == "separate":
-        return result.get("subtasks") if isinstance(result, dict) else None
+    if isinstance(result, dict) and mode == "separate":
+        result = result.get("subtasks")
     if not isinstance(result, list) or not result:
-        return None
-    if mode == "first":
-        box, *commands = result
-        result = [[cmd, box if i == 0 else None, None] for i, cmd in enumerate(commands)]
-    steps = []
-    for row in result:
-        if not isinstance(row, list) or len(row) != 3:
-            raise OnlineVLMError("Expected [instruction, pick_box, destination_box] for every subtask")
-        command, pick, place = row
-        steps.append(dict(_parse_command(command), pick_box=pick, destination_box=place))
-    return steps
+        raise OnlineVLMError("Online VLM returned no subtasks")
+    if mode == "all":
+        if not all(isinstance(row, list) and len(row) == 3 for row in result):
+            raise OnlineVLMError("Expected [pair, pick_box, destination_box] per subtask")
+        return [(_pair(pair), pick, place) for pair, pick, place in result]
+    box, pairs = (result[0], result[1:]) if mode == "first" else (None, result)
+    if not pairs:
+        raise OnlineVLMError("Online VLM returned no subtasks")
+    return [(_pair(pair), box if i == 0 else None, None) for i, pair in enumerate(pairs)]
 
 
 def _patch(image, bbox):
@@ -87,6 +63,8 @@ class OnlineVLMJoint:
     def __init__(self, config: dict, model=None):
         self.config = config
         self.model = model
+        self.spec = online_task_spec(config["task"]["name"])
+        self.rules = self.spec.online_vlm
         settings = config["agents"]["slow"]
         self.mode = settings.get("plan_grounding", "separate")
         if self.mode not in _PLANS:
@@ -108,32 +86,29 @@ class OnlineVLMJoint:
         """Persist the model's instructions in the episode state shared across requests."""
         if not task_context or not task_context.instruction.strip():
             raise ValueError("Online planning requires an episode instruction")
+        prompt = " ".join((
+            "Plan all transfers in order from this global image. Use short names without articles.",
+            self.rules.get("plan", ""), "JSON only.", _PLANS[self.mode],
+            "" if self.mode == "separate" else self.rules.get("ground", "") + " " + _BOX,
+            "Goal:", task_context.instruction,
+        ))
         try:
-            result = self._ask(image, _PLANS[self.mode] + task_context.instruction, self.plan_tokens)
+            steps = _unpack_steps(self._ask(image, prompt, self.plan_tokens), self.mode)
         except json.JSONDecodeError as exc:
             raise OnlineVLMError("Online VLM returned invalid plan JSON") from exc
-        steps = _unpack_steps(result, self.mode)
-        if not isinstance(steps, list) or not steps:
-            raise OnlineVLMError("Online VLM returned no subtasks")
-        fields = ("subtask", "object_to_pick", "destination")
-        for step in steps:
-            if not isinstance(step, dict) or not all(isinstance(step.get(k), str) and step[k].strip() for k in fields):
-                raise OnlineVLMError("Each model subtask needs a description, object_to_pick and destination")
-        metadata = {"subtask_source": "online_vlm",
-                    "model_subtasks": [step["subtask"].strip() for step in steps]}
-        if self.mode != "separate":
-            metadata["global_seeds"] = [
-                {role: self._seed(image, step[field]) for role, field in
-                 (("object_to_pick", "pick_box"), ("destination", "destination_box"))}
-                for step in steps
-            ]
-        name = self.config["task"]["name"]
-        return TaskState(
-            task_name=name, task_context=task_context, target_word=name,
-            target_labels=[step["object_to_pick"].strip() for step in steps],
-            target_placements=[step["destination"].strip() for step in steps],
-            metadata=metadata,
+        state = TaskState(
+            task_name=self.spec.name, task_context=task_context, target_word=self.spec.name,
+            target_labels=[pair[0] for pair, _, _ in steps],
+            target_placements=[pair[1] for pair, _, _ in steps],
+            metadata={"subtask_source": "online_vlm", "policy_free": self.spec.policy_free_phrase,
+                      "policy_contact": self.spec.policy_contact_phrase},
         )
+        if self.mode != "separate":
+            state.metadata["global_seeds"] = [
+                {"object_to_pick": self._seed(image, pick), "destination": self._seed(image, place)}
+                for _, pick, place in steps
+            ]
+        return state
 
     def _plan_selection(self, image, box):
         try:
@@ -182,23 +157,24 @@ class OnlineVLMJoint:
 
     def _plan_and_ground(self, image, state, context):
         idx = state.progress_idx
-        steps = state.metadata["model_subtasks"]
-        context["completed_transfers"] = steps[:idx]
-        result = self._ask(image, _NEXT + json.dumps(context, ensure_ascii=False))
+        context["completed_objects"] = state.target_labels[:idx]
+        context["pair"] = [state.target_labels[idx], state.target_placements[idx]]
+        prompt = " ".join((_NEXT, self.rules.get("plan", ""), self.rules.get("ground", ""), _BOX))
+        result = self._ask(image, prompt + "\nInput: " + json.dumps(context, ensure_ascii=False))
         if not isinstance(result, list) or len(result) != 2:
-            raise OnlineVLMError("Expected one box and one subtask instruction")
-        box, command = result
-        step = _parse_command(command)
-        steps[idx] = step["subtask"]
-        state.target_labels[idx] = step["object_to_pick"]
-        state.target_placements[idx] = step["destination"]
+            raise OnlineVLMError("Expected one box and one subtask pair")
+        box, pair = result
+        label, destination = _pair(pair)
+        if context["target_role"] == "object_to_pick":
+            state.target_labels[idx] = label
+        state.target_placements[idx] = destination
         return self._plan_selection(image, box)
 
     def ground(self, *, camera, image, decision, task_state, prompt) -> GroundingSelection:
         idx, role = self.key
         context = {
             "goal": task_state.task_context.instruction,
-            "subtask": task_state.metadata["model_subtasks"][idx],
+            "subtask": resolve_policy_instruction(stage_name=decision.confirmed_stage, task_state=task_state),
             "subtask_index": idx, "target_role": role, "target": prompt,
             "camera": camera, "stage": decision.confirmed_stage,
             "execution_failed": self.failed,
@@ -215,7 +191,8 @@ class OnlineVLMJoint:
                 selection = self._take_seed(image, task_state) if camera == GLOBAL_CAMERA else None
                 if not selection:
                     selection = ground_target(image, context, ask=self._ask,
-                                              max_area=self.max_area, localized=self.localized)
+                                              max_area=self.max_area, localized=self.localized,
+                                              rules=self.rules.get("ground", ""))
             if selection:
                 self.localized = True
                 self.failed = False

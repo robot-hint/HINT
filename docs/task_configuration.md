@@ -19,6 +19,12 @@ Copy [`configs/tasks/_template.yaml`](../configs/tasks/_template.yaml) to
    `commitment.policy_free` / `policy_contact` are the per-timestep policy
    sentences (`pick up the {label}`, `place {label} to the {placement}`).
 
+For online planning, set `online_vlm.plan` to the ordering, naming and
+destination rules. Set `online_vlm.ground` to describe the visible extent
+of each target. The latter applies to initial boxes, action changes and
+reacquisition. The model returns names without articles. Keep verbs and
+articles in the two `commitment` templates above.
+
 The filename and `name` should agree. Files beginning with `_` are not discovered.
 `extends: fruit_vegetable` inherits that YAML; nested maps merge, lists such as
 `scene` replace the inherited list.

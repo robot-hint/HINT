@@ -69,12 +69,11 @@ def parse_args() -> argparse.Namespace:
         parser.error("--stride must be positive")
     if not args.config:
         filename = {
-            "sorting": "classify_slow_qwen_fast_vlm_local.yaml",
-            "spelling": "letter_slow_astra_fast_vlm_local.yaml",
-        }.get(args.task)
-        if filename is None:
-            parser.error("peg-in-hole has no inference VLM preset; pass --config")
-        args.config = str(ROOT / "configs/inference/local" / filename)
+            "sorting": "local/classify_slow_qwen_fast_vlm_local.yaml",
+            "spelling": "local/letter_slow_astra_fast_vlm_local.yaml",
+            "peg_in_hole": "remote/peg_in_hole_slow_astra_fast_vlm_remote.yaml",
+        }[args.task]
+        args.config = str(ROOT / "configs/inference" / filename)
     if not args.out:
         stem = "pick_place" if args.task == "sorting" else args.task
         args.out = str(ROOT / "outputs" / f"{stem}_eval.json")

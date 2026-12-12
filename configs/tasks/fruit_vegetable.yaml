@@ -4,6 +4,18 @@
 name: fruit_vegetable
 instruction: Sort fruits into the pink (red) basket and vegetables into the blue basket.
 
+online_vlm:
+  plan: >-
+    Sort every loose toy food on the table once, left to right by center.
+    Follow the goal's color mapping. Red means pink. Tomato and pepper are vegetables.
+    Name each food with one lowercase noun (pepper, grapes, radish), no articles,
+    colors or positions. Destination is "pink basket" or "blue basket".
+  ground: >-
+    For a food include its entire body and attached leaves.
+    For a basket box the entire physical basket from the highest back rim to
+    the lowest front edge, including both outer walls, even when partly occluded.
+    The interior floor alone is too small.
+
 scene:
   - key: objects
     role: movable

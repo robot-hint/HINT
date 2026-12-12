@@ -191,8 +191,10 @@ def test_reference_is_normalized_across_wrist_switch():
     assert len(ref) == 11
 
 
-@pytest.mark.parametrize("ratio, expected", [(.1, "open_wrist"), (.8, "fallback")])
-def test_wrist_seed_and_area_rejection(monkeypatch, ratio, expected):
+@pytest.mark.parametrize("ratio, width, expected", [
+    (.1, 50, "open_wrist"), (.8, 50, "fallback"), (.29, 99, "fallback"),
+])
+def test_wrist_seed_rejects_background(monkeypatch, ratio, width, expected):
     from hint.agents.fast.tracking.manager import TrackingManager
 
     class Tracker:
@@ -201,6 +203,8 @@ def test_wrist_seed_and_area_rejection(monkeypatch, ratio, expected):
         def init_from_bbox(self, **kwargs):
             mask = np.zeros((100, 100), dtype=bool)
             mask[:int(100 * ratio)] = True
+            if "point_xy" in kwargs:
+                return mask, (0, 0, width, 99)
             return mask, kwargs["bbox_xyxy"]
 
     config = load_reasoning_config(CONFIG)
@@ -328,6 +332,7 @@ def test_completion_gate_resets_when_lift_evidence_disappears():
     def done(t, width, shoulder):
         return monitor.predict(IMAGES, state(width, shoulder), instruction="pick up the apple",
                                placing=False, now=t, low_dim_window=window(state(width, shoulder))).complete
+    assert not done(-.1, 0., 1.)
     assert not done(0., .08, 1.)
     assert not done(.1, .08, 1.)
     assert not done(.2, .07, .9)
@@ -354,8 +359,11 @@ def test_dense_window_is_context_only_and_never_leaks_force_or_past_action():
     assert isinstance(first, MonitorPrediction)
     assert first.progress_scope == "subtask" and first.stage_id is None
     assert first.camera == "global" and "30Hz" not in model.questions[0][0]
-    assert update(.1).camera == "left_wrist"
+    # The first sample is already open. Only the next dense window shows
+    # opening, so it starts the two-observation debounce.
+    assert update(.1).camera == "global"
     prompt = model.questions[0][0]
+    assert update(.2).camera == "left_wrist"
     assert "L gap 42-80 mm" in prompt and "999" not in prompt and "123" not in prompt
     monitor.reset()
     update(0., with_effort=False)
@@ -740,6 +748,7 @@ def test_boundary_uses_motion_even_when_visual_estimate_is_wrong(hz):
     def pick(i, width, angle=1.):
         return monitor.predict(IMAGES, state(width, angle), instruction="pick up fruit",
                                now=i / hz, placing=False, low_dim_window=window(state(width, angle)))
+    assert pick(-1, 0.).camera == "global"
     assert pick(0, .08).camera == "global"
     assert pick(1, .08).camera == "left_wrist"
     assert not pick(2, .07, .9).complete
@@ -779,6 +788,8 @@ def test_reopen_between_monitor_updates_requires_sustained_dense_evidence():
 def test_jaw_moving_alone_cannot_count_as_an_unloaded_grasp():
     window = DeployWindow()
     monitor = VLMMonitor(load_reasoning_config(CONFIG), model=Model())
+    monitor.predict(IMAGES, state(), now=-.1, placing=False, instruction="pick up fruit",
+                    low_dim_window=window(state()))
     for i in range(30):
         pose = state(.08 if i < 3 else .05)
         out = monitor.predict(IMAGES, pose, now=i/10, placing=False, instruction="pick up fruit",
@@ -794,6 +805,7 @@ def test_empty_grasp_requests_recovery_once_and_can_retry():
         return monitor.predict(IMAGES, state(width, shoulder), now=i/10,
                                instruction="pick up fruit", placing=False,
                                low_dim_window=window(state(width, shoulder)))
+    step(-1, 0.)
     step(0, .08)
     step(1, .08)
     assert step(2, .0).event == Event.CONTINUE
@@ -824,3 +836,123 @@ def test_boundary_metrics_distinguish_same_camera_action_from_view():
     assert stats["view"]["signed_delay_ms"] == 100
     rows[2]["monitor"] = "right_wrist"
     assert boundary_metrics(rows, 30)["view"]["missed"] == 1
+
+
+def test_parked_open_hand_does_not_start_a_grasp():
+    monitor = VLMMonitor(load_reasoning_config(CONFIG), model=Model())
+    window = DeployWindow()
+    for i in range(12):
+        pose = state(.05 if i >= 10 else 0.)
+        pose[13] = .062
+        out = monitor.predict(IMAGES, pose, instruction="pick up the tomato", placing=False,
+                              low_dim_window=window(pose), now=i/10)
+        assert out.camera == ("left_wrist" if i == 11 else "global")
+        assert not out.complete
+
+
+def test_basket_uses_reset_box_as_sam_prompt(monkeypatch):
+    from hint.agents.fast.tracking.manager import TrackingManager
+    from hint.core.routing import TRANSPORT_CONTACT_STAGE
+    cfg = load_reasoning_config(CONFIG)
+    assert cfg["subtask"]["pass_to_policy"]
+    cfg["tracker"]["backend"] = "bbox_mask"
+    manager = TrackingManager(cfg)
+    box = [10, 20, 210, 220]
+    task = TaskState(task_name="fruit_vegetable", target_placement_id=2,
+                     placements=[PlacementCandidate(2, box, "pink_basket")])
+    silhouette = np.zeros((480, 640), bool)
+    silhouette[40:200, 30:190] = True
+    silhouette[40:60, 30:60] = False
+
+    def segment(**kwargs):
+        assert list(kwargs["bbox_xyxy"]) == box
+        return silhouette, (30, 40, 190, 200)
+
+    monkeypatch.setattr(manager.backend, "init_from_bbox", segment)
+    assert manager.ground_camera(camera="global", image=IMAGES["global"], prompt="the pink basket",
+                                 frame_idx=0, stage_name=TRANSPORT_CONTACT_STAGE, task_state=task)
+    assert manager.states["global"].metadata["grounding_source"] == "known_task_seed"
+    manager.update_existing(IMAGES, active_cameras=["global"])
+    assert np.array_equal(manager.valid_mask("global"), silhouette)
+
+
+def test_wrist_can_initialize_on_render_before_reason_and_recover(monkeypatch, tmp_path):
+    from hint.runtime import pipeline, session_state
+    config = load_reasoning_config(CONFIG)
+    config["tracker"]["backend"] = "bbox_mask"
+    path = tmp_path/"config.yaml"
+    path.write_text(yaml.safe_dump(config))
+    monkeypatch.setenv("REASONING_AGENT_CONFIG", str(path))
+    monkeypatch.setattr(pipeline, "_runtime", pipeline._Runtime())
+    monkeypatch.setattr(pipeline, "_save_stage_outputs", lambda *a, **kw: None)
+    monkeypatch.setattr("hint.agents.fast.monitor.vlm_monitor.get_vlm_backend", lambda *a, **kw: Model())
+    monkeypatch.setattr("hint.agents.fast.tracking.manager.resolve_grounding_selection",
+                        lambda **kw: pytest.fail("render called the slow grounder"))
+    runtime = pipeline.get_runtime()
+    runtime.ensure_loaded()
+    manager = runtime.tracker_manager
+    calls = []
+
+    class Backend:
+        name = "sam2_memory"
+        def init_from_bbox(self, **kwargs):
+            calls.append(kwargs["point_xy"])
+            mask = np.zeros((480,640), bool)
+            mask[150:350, 200:400] = True
+            return mask, (200,150,400,350)
+
+        def update(self, **kwargs):
+            return None, None
+
+    manager.backend = Backend()
+    session_state.clear_task_state()
+    session_state.set_task_state(TaskState(
+        task_name="fruit_vegetable", target_labels=["apple"], target_placements=["pink_basket"],
+        target_block_id=1, target_placement_id=2, blocks=[TargetObject(1,[1,1,50,50],label="apple")],
+        placements=[PlacementCandidate(2,[10,10,100,100],"pink_basket")]))
+    try:
+        from dataclasses import replace
+        update = runtime.fast_agent.monitor.update
+        monkeypatch.setattr(runtime.fast_agent.monitor, "update", lambda s: update(replace(s, now=i/10)))
+        for i, width in enumerate((0., .08, .08, .08)):
+            kw = dict(frames=MultiCameraFrame(IMAGES), robot_state=state(width))
+            pattern = pipeline.run_pattern_update(**kw)
+            if i >= 2:
+                assert pattern.output_cameras == ("left_wrist",)
+                rendered = pipeline.run_render_update(**kw)
+                assert rendered.tracker_valid["left_wrist"]
+                assert not rendered.metadata["needs_reasoning"]
+        assert len(calls) == 2
+        # A second loss on the same observation must ask for recovery.
+        assert pipeline.run_render_update(**kw).metadata["needs_reasoning"]
+        assert len(calls) == 2
+    finally:
+        session_state.clear_task_state()
+
+
+def test_classify_only_merges_attached_leaf_detections():
+    from hint.agents.slow.semantic_grounder.robust import merge_host_part_detections
+
+    rule = load_reasoning_config(CONFIG)["grounding"]["merge_host_parts"]
+    objects = [
+        TargetObject(0, [465, 290, 562, 388], label="radish", category="vegetable"),
+        TargetObject(1, [530, 260, 594, 312], label="lettuce", category="vegetable"),
+        TargetObject(2, [100, 200, 200, 300], label="lettuce", category="vegetable"),
+    ]
+    merged = merge_host_part_detections(blocks=objects, **rule)
+    assert [obj.label for obj in merged] == ["radish", "lettuce"]
+    assert merged[0].bbox_xyxy == [465, 260, 594, 388]
+
+
+def test_same_frame_after_reason_preserves_initial_mask():
+    from hint.agents.fast.tracking.sam2_memory import SAM2MemoryTrackerBackend
+    from hint.agents.fast.tracking.state import CameraTrackerState
+
+    backend = SAM2MemoryTrackerBackend.__new__(SAM2MemoryTrackerBackend)
+    img = IMAGES["left_wrist"]
+    state = CameraTrackerState("left_wrist", valid=True, mask=np.ones((480, 640), bool),
+                               bbox_xyxy=(0, 0, 640, 480))
+    backend._states = {state.camera: {"_seed_rgb":img.tobytes()}}
+    mask, box = backend.update(image=img.copy(), state=state)
+    assert mask is state.mask and box == state.bbox_xyxy
+    assert "_seed_rgb" not in backend._states[state.camera]

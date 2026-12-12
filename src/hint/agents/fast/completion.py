@@ -241,7 +241,7 @@ class SubtaskManager:
 
     @staticmethod
     def _plan(task_state: "TaskState") -> None:
-        if "model_subtasks" in task_state.metadata:
+        if task_state.metadata.get("subtask_source") == "online_vlm":
             return  # Only advance the cursor through the VLM's plan.
         from hint.tasks.operations import plan_next_target
 

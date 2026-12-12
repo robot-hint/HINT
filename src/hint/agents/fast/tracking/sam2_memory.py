@@ -101,6 +101,9 @@ class SAM2MemoryTrackerBackend:
             cond = inf["output_dict_per_obj"][0]["cond_frame_outputs"][0]
             mask = self._mask_from_logits(inf, cond["pred_masks"])
         self._states[cam] = inf
+        # /reason and the first /render can contain exactly the same capture.
+        # Keep its conditioned mask instead of propagating it onto itself.
+        inf["_seed_rgb"] = image.tobytes()
         return mask, (mask_to_bbox_xyxy(mask) or tuple(float(v) for v in bbox_xyxy))
 
     @torch.inference_mode()
@@ -114,6 +117,9 @@ class SAM2MemoryTrackerBackend:
         inf = self._states.get(cam)
         if inf is None:
             return None, None
+        seed = inf.pop("_seed_rgb", None)
+        if seed is not None and state.mask is not None and seed == image.tobytes():
+            return state.mask, state.bbox_xyxy
         try:
             with torch.autocast("cuda", dtype=torch.bfloat16):
                 frame_idx = int(inf["num_frames"])

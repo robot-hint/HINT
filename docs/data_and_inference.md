@@ -18,16 +18,62 @@ router predicts stages and the VLM monitor selects cameras and tracks actions.
 
 | Task | Offline router | Online router | Online VLM monitor |
 | --- | --- | --- | --- |
-| `classify` | [Qwen](../configs/data/classify_slow_qwen_fast_router.yaml) · [Astra](../configs/data/classify_slow_astra_fast_router.yaml) | [Qwen remote](../configs/inference/remote/classify_slow_qwen_fast_router_remote.yaml) · [Qwen local](../configs/inference/local/classify_slow_qwen_fast_router_local.yaml) · [Astra local](../configs/inference/local/classify_slow_astra_fast_router_local.yaml) | [Qwen local](../configs/inference/local/classify_slow_qwen_fast_vlm_local.yaml) · [Astra local](../configs/inference/local/classify_slow_astra_fast_vlm_local.yaml) |
-| `letter` | [Qwen](../configs/data/letter_slow_qwen_fast_router.yaml) · [Astra](../configs/data/letter_slow_astra_fast_router.yaml) | [Qwen remote](../configs/inference/remote/letter_slow_qwen_fast_router_remote.yaml) · [Qwen local](../configs/inference/local/letter_slow_qwen_fast_router_local.yaml) | [Astra local](../configs/inference/local/letter_slow_astra_fast_vlm_local.yaml) |
-| `peg_in_hole` | [Qwen](../configs/data/peg_in_hole_slow_qwen_fast_router.yaml) · [Astra](../configs/data/peg_in_hole_slow_astra_fast_router.yaml) | [Qwen remote](../configs/inference/remote/peg_in_hole_slow_qwen_fast_router_remote.yaml) · [Qwen local](../configs/inference/local/peg_in_hole_slow_qwen_fast_router_local.yaml) | |
+| `classify` | [Qwen](../configs/data/classify_slow_qwen_fast_router.yaml) · [Astra](../configs/data/classify_slow_astra_fast_router.yaml) | [Qwen remote](../configs/inference/remote/classify_slow_qwen_fast_router_remote.yaml) · [Qwen local](../configs/inference/local/classify_slow_qwen_fast_router_local.yaml) · [Astra local](../configs/inference/local/classify_slow_astra_fast_router_local.yaml) | [Qwen local](../configs/inference/local/classify_slow_qwen_fast_vlm_local.yaml) · [Astra local](../configs/inference/local/classify_slow_astra_fast_vlm_local.yaml) · [Astra remote](../configs/inference/remote/classify_slow_astra_fast_vlm_remote.yaml) |
+| `letter` | [Qwen](../configs/data/letter_slow_qwen_fast_router.yaml) · [Astra](../configs/data/letter_slow_astra_fast_router.yaml) | [Qwen remote](../configs/inference/remote/letter_slow_qwen_fast_router_remote.yaml) · [Qwen local](../configs/inference/local/letter_slow_qwen_fast_router_local.yaml) | [Astra local](../configs/inference/local/letter_slow_astra_fast_vlm_local.yaml) · [Astra remote](../configs/inference/remote/letter_slow_astra_fast_vlm_remote.yaml) |
+| `peg_in_hole` | [Qwen](../configs/data/peg_in_hole_slow_qwen_fast_router.yaml) · [Astra](../configs/data/peg_in_hole_slow_astra_fast_router.yaml) | [Qwen remote](../configs/inference/remote/peg_in_hole_slow_qwen_fast_router_remote.yaml) · [Qwen local](../configs/inference/local/peg_in_hole_slow_qwen_fast_router_local.yaml) | [Astra remote](../configs/inference/remote/peg_in_hole_slow_astra_fast_vlm_remote.yaml) |
 
 Astra router presets use `OPENAI_API_KEY` and share [`astra.yaml`](../configs/agent/slow/astra.yaml).
 One reset request returns the complete plan and first pick box. Offline
 classify and letter read instructions from LeRobot episode metadata. Peg
-uses `meta/episode_prompts.jsonl`. The classify Astra + VLM deployment
+uses `meta/episode_prompts.jsonl`. The three remote Astra + VLM presets use the Responses API.
+The local classify Astra + VLM deployment
 uses Chat Completions with `HINT_SLOW_MODEL`, `HINT_SLOW_BASE_URL` and
 `HINT_SLOW_API_KEY`. See [online reasoning](agent_architecture.md#online-slow-reasoning).
+
+## Replay Astra with the Fast VLM
+
+Run on the server with the `hint` environment and `OPENAI_API_KEY` set.
+The optional `--online` flag sends the first global image and Fast-selected
+frames with the task context to the Responses API. Use only authorized data.
+
+```bash
+python scripts/eval_astra_monitor.py --episodes 4 32 --stride 3 --out outputs/classify_replay --online
+python scripts/eval_astra_monitor.py --episodes 4 32 --out outputs/classify_replay --score-only
+```
+
+Select `--task classify`, `--task letter` or `--task peg_in_hole`. The default
+sources are `classify_mixed`, `piper_letter_v2_big_annotation_merged` and
+`peg_in_hole_v4`. Set `--dataset` to choose another source. Peg reads only the
+instruction from `meta/episode_prompts.jsonl`. The other tasks read the
+original episode goal. Fast chooses the camera and action transitions without
+access to stage annotations. The default mode reads cached responses keyed
+by frame content and prompt. Use a new output directory for a fresh online run.
+
+Add `--export <new-directory>` to produce a LeRobot v2.1 subset or render an
+existing replay without any model API calls using the following command.
+
+```bash
+python scripts/eval_astra_monitor.py --task classify --episodes 4 32 \
+  --out outputs/classify_replay --export-only --export outputs/classify_samples
+```
+
+The exporter assigns contiguous episode IDs in the requested order and keeps
+the original timestamps, controls, and video frame rate. Each detected mask
+starts a SAM2 segment. Letter placement uses the fixed target area. A lost
+track ends the current segment until reacquisition. The last instruction
+continues through the idle tail with no active mask. The export includes three
+highlighted H.264 videos per episode, per-frame task indices and 16×16
+attention maps. Keep `replay.json` and `masks.npz` to rerender later.
+
+Use `--score-only` to write `frames.csv` and `metrics.json`. Classification
+also scores automatically after replay. The reference directories are
+`_subtask_raw` and `_subtask` for classify, `_subtask_raw` and `_224_both`
+for letter, and `_both` for peg. Peg reference sentences are expanded from
+the recorded goal. Timing uses the recording clock and includes the last
+release. Grid IoU measures nonzero patches on sampled frames with a reference
+target. A wrong camera or missing result scores zero. `matched_iou` restricts
+the comparison to frames with matching camera and instruction. Classification
+placement pixel IoU is estimated from paired raw and highlighted videos.
 
 ## Shared agent settings
 

@@ -39,6 +39,7 @@ from hint.runtime.pipeline import (
 from hint.core.routing import MultiCameraFrame
 from hint.core.config_loader import load_reasoning_config
 from hint.core.runtime_options import injects_attention, joint_intent_enabled
+from hint.tasks.operations import online_instruction
 from hint.tools.vlm.backend import OnlineVLMError, is_model_ready, initialize_vlm_backend
 from hint.runtime.background import RUNTIME_LOCK
 from hint.serving.monitor import MonitorStatus, PatternResponse, monitor_fields, pattern_response as _pattern_response
@@ -120,6 +121,7 @@ class RenderResponse(MonitorStatus):
 
 class PlannedTransfer(BaseModel):
     instruction: str
+    place_instruction: str
     object_to_pick: str
     destination: str
     pick_box: list[float] | None = None
@@ -586,12 +588,14 @@ def reset_route(
         if joint_intent_enabled(config) and (seeds := state.metadata.get("global_seeds")):
             return ResetResponse(subtasks=[
                 PlannedTransfer(
-                    instruction=instruction, object_to_pick=state.target_labels[i],
+                    instruction=online_instruction(state, i, "free_move"),
+                    place_instruction=online_instruction(state, i, "transport_contact"),
+                    object_to_pick=label,
                     destination=state.target_placements[i],
                     pick_box=(seeds[i]["object_to_pick"] or {}).get("box"),
                     destination_box=(seeds[i]["destination"] or {}).get("box"),
                 )
-                for i, instruction in enumerate(state.metadata["model_subtasks"])
+                for i, label in enumerate(state.target_labels)
             ])
     return ResetResponse()
 

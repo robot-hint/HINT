@@ -128,6 +128,16 @@ def format_policy_instruction(
     return " ".join(policy_free.format(**fields).split())
 
 
+def online_instruction(state: TaskState, index: int, stage_name: str) -> str:
+    """Astra selects the targets. The task vocabulary matches the policy training data."""
+    if index >= len(state.target_labels):
+        return ""
+    return format_policy_instruction(
+        stage_name=stage_name, label=state.target_labels[index], placement=state.target_placements[index],
+        policy_free=state.metadata["policy_free"], policy_contact=state.metadata["policy_contact"],
+    )
+
+
 def resolve_policy_instruction(
     *,
     stage_name: str,
@@ -137,9 +147,8 @@ def resolve_policy_instruction(
     """Policy instruction for the active subtask under ``stage_name``."""
     if task_state is None:
         return ""
-    steps = task_state.metadata.get("model_subtasks")
-    if steps is not None:
-        return steps[task_state.progress_idx] if task_state.progress_idx < len(steps) else ""
+    if task_state.metadata.get("subtask_source") == "online_vlm":
+        return online_instruction(task_state, task_state.progress_idx, stage_name)
     from hint.tasks import get_task_handler
     from hint.tasks.base import without_spatial_modifiers
     from hint.tasks.spec import load_task_spec

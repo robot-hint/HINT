@@ -398,6 +398,8 @@ class TrackingManager:
         lo, hi = seed["area_ratio"]
         if mask is None or bbox is None or not lo <= mask.mean() <= hi:
             return None  # Missed the target or segmented the table. Ask the grounder.
+        if bbox[2] - bbox[0] > seed.get("max_width_ratio", 1.) * w:
+            return None  # Sparse background around the object can span both image edges.
         return mask, bbox
 
     def ground_camera(
@@ -414,6 +416,7 @@ class TrackingManager:
         task_state: Any = None,
         allow_vlm: bool = True,
         selection: GroundingSelection | None = None,
+        seed_only: bool = False,
     ) -> bool:
         if verify_target is None:
             verify_target = target_letter
@@ -430,6 +433,10 @@ class TrackingManager:
             selection = GroundingSelection(bbox_xyxy, "open_wrist")
             render_mode = "sam2"
             PROFILER.mark_grounded(camera, selection.source)
+        elif seed_only:
+            # /render is allowed to recover from the calibrated jaw position
+            # locally. A rejected mask still needs a semantic /reason call.
+            return False
         else:
             selection = selection or resolve_grounding_selection(
                 camera=camera,
@@ -515,7 +522,11 @@ class TrackingManager:
         prompt: str,
     ) -> str:
         if joint_intent_enabled(self.config):
-            return "sam2"
+            from hint.tasks.spec import online_task_spec
+
+            return online_task_spec(self.config["task"]["name"]).resolve_segment_render_mode(
+                task_state, camera=camera, stage_name=stage_name or "", prompt=prompt
+            )
         if transport_area_placement_enabled(
             config=self.config,
             task_state=task_state,

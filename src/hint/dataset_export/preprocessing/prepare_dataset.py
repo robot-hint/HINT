@@ -1060,7 +1060,7 @@ def process_stage_aware_episode(
         task_context=job.task_context,
     )
     joint = slow.joint
-    task_handler = None if joint else get_task_handler(config=config)
+    task_handler = joint.spec if joint else get_task_handler(config=config)
     completed_subtasks = count_completed_subtasks(
         stage_ids=stage_ids,
         router=router,
@@ -1226,7 +1226,9 @@ def process_stage_aware_episode(
                     )
                     if request == ReasoningRequest.PLAN_AND_GROUND:
                         seg_prompt = current_visual_target(task_state, decision.confirmed_stage)
-                        frame_instructions[-1] = task_state.metadata["model_subtasks"][task_state.progress_idx]
+                        frame_instructions[-1] = resolve_policy_instruction(
+                            stage_name=decision.confirmed_stage, task_state=task_state,
+                        )
                     box, source = selection.bbox_xyxy, selection.source
                 elif seg_prompt:
                     box = ground_track_segment_box(

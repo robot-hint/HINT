@@ -31,9 +31,9 @@ def free_move_grounding_delay_frames(config: dict[str, Any]) -> int:
 def seed_transport_from_reset(config: dict[str, Any] | None) -> bool | None:
     """Whether transport should reuse the reset-time placement bbox.
 
-    Returns ``None`` when unset so task hooks remain the default. Explicit
-    ``stage_aware.seed_transport_from_reset: true|false`` overrides the seed
-    hook and, when ``true``, also forces ``area_placement`` render mode.
+    Returns ``None`` when unset so task hooks remain the default.
+    This controls the box source only. The task defines whether to segment
+    the destination (a physical basket) or fill an area (a board cell).
     """
     stage_aware = (config or {}).get("stage_aware", {}) or {}
     if "seed_transport_from_reset" not in stage_aware:
@@ -144,9 +144,6 @@ def transport_area_placement_enabled(
     """Whether global transport should paint the reset placement as a fixed area."""
     if camera != GLOBAL_CAMERA or stage_name != TRANSPORT_CONTACT_STAGE:
         return False
-    configured = seed_transport_from_reset(config)
-    if configured is not None:
-        return configured
     if task_state is None:
         return False
     from hint.tasks import get_task_handler
