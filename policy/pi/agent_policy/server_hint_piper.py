@@ -21,6 +21,7 @@ import time
 import traceback
 
 import numpy as np
+import tyro
 import websockets.exceptions
 import websockets.sync.server
 
@@ -29,6 +30,8 @@ for path in (os.path.join(_root, "src"), _root):
     if path not in sys.path:
         sys.path.insert(0, path)
 
+from openpi.policies import policy_config as _policy_config
+from openpi.training import config as _train_config
 from openpi_client import msgpack_numpy
 
 
@@ -92,9 +95,6 @@ class Args:
 
 
 def main(args: Args):
-    from openpi.policies import policy_config as _policy_config
-    from openpi.training import config as _train_config
-
     for var in ("http_proxy", "https_proxy", "HTTP_PROXY", "HTTPS_PROXY", "all_proxy", "ALL_PROXY"):
         os.environ.pop(var, None)
     os.environ.setdefault("NO_PROXY", "localhost,127.0.0.1")
@@ -133,5 +133,4 @@ def main(args: Args):
 
 
 if __name__ == "__main__":
-
     main(tyro.cli(Args))

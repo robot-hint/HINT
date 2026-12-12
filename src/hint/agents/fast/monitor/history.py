@@ -27,18 +27,22 @@ class ProprioWindow:
     def from_request(cls, window, *, elapsed, fps, use_force, explicit_effort=None):
         if window is None:
             return None
-        rows = np.asarray(window)
-        if rows.ndim != 2 or rows.shape[1] not in (14, 28):
-            raise ValueError("low_dim_window must have 14 state or 28 state+effort columns")
+        rows = np.asarray(window, dtype=float)
+        if rows.ndim == 1:
+            rows = rows.reshape(1, -1)
+        if rows.ndim != 2 or rows.shape[0] == 0 or rows.shape[1] == 0:
+            return None
         # No per-row timestamps on the wire. Exclude samples before this
         # action or interruption. The sender sets the actual window length.
         rows = rows[-(int(elapsed * fps + 1e-9) + 1):]
-        states = np.array(rows[:, :14], dtype=float, copy=True)
+        state_dim = min(14, int(rows.shape[1]))
+        states = np.array(rows[:, :state_dim], dtype=float, copy=True)
         if not np.isfinite(states).all() or not states.any():
             return None
         efforts = None
-        if use_force and rows.shape[1] == 28:
-            values = np.asarray(rows[:, 14:], dtype=float)
+        extra = rows[:, state_dim:]
+        if use_force and extra.shape[1] > 0:
+            values = np.asarray(extra, dtype=float)
             if np.isfinite(values).all() and values.any():
                 efforts = values.copy()
         return cls(states, efforts, fps, explicit_effort if use_force else None)
@@ -51,7 +55,7 @@ class ProprioWindow:
         return (self.states[-1] - self.states[-1 - steps]) * (self.fps / steps)
 
     def describe(self):
-        if len(self.states) < 2:
+        if len(self.states) < 2 or self.states.shape[1] < 14:
             return ""
         span = (len(self.states) - 1) / self.fps
         lines = [f" Last {span:.2f}s at {self.fps:g}Hz, oldest first:"]

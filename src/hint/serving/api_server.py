@@ -10,7 +10,6 @@ from __future__ import annotations
 import base64
 import json
 import logging
-import math
 import os
 import time
 from io import BytesIO
@@ -157,19 +156,14 @@ def _parse_robot_state(robot_state: str) -> list[float]:
 
     if not isinstance(payload, list):
         raise HTTPException(status_code=400, detail="robot_state must decode to a list")
-    if len(payload) != 14:
-        raise HTTPException(status_code=400, detail="robot_state must contain exactly 14 floats")
 
     try:
-        values = [float(value) for value in payload]
-        if not all(map(math.isfinite, values)):
-            raise ValueError("nonfinite state")
-        return values
+        return [float(value) for value in payload]
     except (TypeError, ValueError, OverflowError) as exc:
         raise HTTPException(status_code=400, detail=f"robot_state must contain numeric values: {exc}") from exc
 
 
-def _parse_float_list(name: str, raw: str | None, expected_len: int | None = None) -> list[float] | None:
+def _parse_float_list(name: str, raw: str | None) -> list[float] | None:
     if raw is None or not raw.strip():
         return None
     try:
@@ -178,8 +172,6 @@ def _parse_float_list(name: str, raw: str | None, expected_len: int | None = Non
         raise HTTPException(status_code=400, detail=f"{name} must be valid JSON: {exc}") from exc
     if not isinstance(payload, list):
         raise HTTPException(status_code=400, detail=f"{name} must decode to a list")
-    if expected_len is not None and len(payload) != expected_len:
-        raise HTTPException(status_code=400, detail=f"{name} must contain exactly {expected_len} floats")
     try:
         return [float(value) for value in payload]
     except (TypeError, ValueError) as exc:
@@ -199,7 +191,7 @@ def _resolve_low_dim(
     parsed_low_dim = _parse_float_list("low_dim", low_dim)
     if parsed_low_dim is not None:
         return parsed_low_dim
-    parsed_effort = _parse_float_list("effort", effort, expected_len=14)
+    parsed_effort = _parse_float_list("effort", effort)
     if parsed_effort is not None:
         return list(robot_state) + parsed_effort
     return None
@@ -219,14 +211,11 @@ def _parse_low_dim_window(raw: str | None) -> list[list[float]] | None:
         if not isinstance(rows, list) or not rows or not isinstance(rows[0], list):
             raise ValueError
         width = len(rows[0])
-        if width not in (14, 28) or any(not isinstance(row, list) or len(row) != width for row in rows):
+        if width == 0 or any(not isinstance(row, list) or len(row) != width for row in rows):
             raise ValueError
-        values = [[float(x) for x in row] for row in rows]
-        if not all(math.isfinite(x) for row in values for x in row):
-            raise ValueError
-        return values
+        return [[float(x) for x in row] for row in rows]
     except (TypeError, ValueError, OverflowError) as exc:
-        raise HTTPException(status_code=400, detail="low_dim_window must be a finite [T,14] or [T,28] array") from exc
+        raise HTTPException(status_code=400, detail="low_dim_window must be a numeric [T, D] array") from exc
 
 
 def _parse_stage_payload(stage: str | None, stage_output: str | None) -> str | dict | None:
