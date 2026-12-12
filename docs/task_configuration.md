@@ -52,7 +52,7 @@ rectangle; use it for a geometric slot, not a container that needs a mask.
 Set `task.name` in a data or inference YAML. For a detected-object task:
 
 ```yaml
-extends: classify_slow_qwen_fast_router_remote
+extends: classify_slow_qwen_fast_router
 task:
   name: my_task
 ```

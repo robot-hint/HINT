@@ -1,15 +1,14 @@
-# Fruit/vegetable sorting (online predict).
+# Letter spelling (local online).
 
 extends: _base
 
 output:
-  root: /home/rvilab/Projects/reasonvla/ReasoningAgent/outputs
-  log_dir: /home/rvilab/Projects/reasonvla/ReasoningAgent/outputs/logs
-  render_image: render_image/fruit_vegetable
+  root: /home/hzx3090/piper/reasonvla/ReasoningAgent/outputs
+  log_dir: /home/hzx3090/piper/reasonvla/ReasoningAgent/outputs/logs
+  render_image: render_image/letter_IntentAgent_demo
 
 task:
-  name: fruit_vegetable
-  plan_from_prompt: true
+  name: letter
 
 visual_steering_interface:
   mode: both
@@ -25,32 +24,25 @@ subtask:
 stage_aware:
   enabled: true
   global_render_mode: block_mask
-  free_move_grounding_delay_frames: 4
+  free_move_grounding_delay_frames: 1
   stage_stability_frames: 1
   progress_gate:
-    mode: auto
-    start_threshold: 0.3
-    end_threshold: 0.7
+    mode: "off"
+    start_threshold: 0.4
+    end_threshold: 0.6
     override_after_frames: 5
-    stages: [free_move]
 
 stage_source:
   mode: predict
   predict:
-    checkpoint: /data/checkpoints/finetuned/reasonvla/manipulation_pattern/joint_three_tasks/best.pt
+    checkpoint: /mnt/hzx/data/ckpt/manipulation_pattern/joint_three_tasks/best.pt
     device: cuda
     single_frame: true
 
 grounding:
   reset_detector: dino
-  grounder: qwen
-  qwen:
-    max_new_tokens: 16
-    output_mode: flat_array
-    reset_multi_max_new_tokens: 192
-    board_pad: 6
-  box_threshold: 0.15
-  text_threshold: 0.12
+  box_threshold: 0.22
+  text_threshold: 0.18
   max_box_area_ratio: 0.5
   keep_top_k: 1
   reground_on_prompt_change: true
@@ -61,6 +53,7 @@ grounding:
 
 tracker:
   backend: sam2_memory
+  sam2_checkpoint: "/mnt/hzx/data/ckpt/base_models/sam2.1_hiera_small.pt"
   memory_frames: 24
 
 deploy:

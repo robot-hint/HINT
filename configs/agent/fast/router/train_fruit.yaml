@@ -1,6 +1,6 @@
 # Legacy single-task manipulation-pattern baseline. The paper run uses
 # train_manipulation_pattern_joint.yaml.
-#   python -m pattern.train --config configs/pattern/train_fruit.yaml
+#   python -m hint.agents.fast.router.train --config configs/agent/fast/router/train_fruit.yaml
 
 dataset:
   camera_keys:

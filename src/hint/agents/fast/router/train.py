@@ -1,6 +1,6 @@
 """Train the manipulation-pattern router from a YAML configuration.
 
-Run with ``python -m hint.agents.fast.router.train --config configs/pattern/train_fruit.yaml``.
+Run with ``python -m hint.agents.fast.router.train --config configs/agent/fast/router/train_fruit.yaml``.
 """
 
 from __future__ import annotations
@@ -40,7 +40,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--config",
         type=str,
-        default="configs/pattern/train_fruit.yaml",
+        default="configs/agent/fast/router/train_fruit.yaml",
         help="Path to the manipulation-pattern training YAML config.",
     )
     return parser.parse_args()

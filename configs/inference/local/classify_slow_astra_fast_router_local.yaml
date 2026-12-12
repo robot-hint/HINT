@@ -1,4 +1,4 @@
-extends: [classify_slow_qwen_fast_router_remote, ../_astra]
+extends: [classify_slow_qwen_fast_router_local, ../../agent/slow/astra]
 
 output:
   root: outputs

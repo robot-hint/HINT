@@ -1,0 +1,9 @@
+# Local Piper checkpoint overrides for all tasks.
+extends: [../_base, ../../agent/slow/qwen]
+
+vlm:
+  model_path: /mnt/hzx/data/ckpt/base_models/Qwen3-VL-8B-Instruct
+
+grounding:
+  dino:
+    checkpoint: /mnt/hzx/data/ckpt/base_models/groundingdino_swint_ogc.pth

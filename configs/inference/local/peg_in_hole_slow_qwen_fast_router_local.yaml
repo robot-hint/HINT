@@ -1,14 +1,19 @@
-# Letter spelling (local online).
+# Peg-in-hole color/shape (local online).
 
 extends: _base
 
 output:
   root: /home/hzx3090/piper/reasonvla/ReasoningAgent/outputs
   log_dir: /home/hzx3090/piper/reasonvla/ReasoningAgent/outputs/logs
-  render_image: render_image/letter_IntentAgent_demo
+  render_image: render_image/peg_in_hole_ood
 
 task:
-  name: letter
+  name: peg_in_hole
+  plan_from_prompt: true
+  peg_in_hole:
+    selected_block_color: blue
+    selected_peg_color: white
+    selected_peg_shape: circular
 
 visual_steering_interface:
   mode: both
@@ -24,13 +29,15 @@ subtask:
 stage_aware:
   enabled: true
   global_render_mode: block_mask
-  free_move_grounding_delay_frames: 1
+  free_move_grounding_delay_frames: 0
   stage_stability_frames: 1
   progress_gate:
     mode: "off"
     start_threshold: 0.4
     end_threshold: 0.6
     override_after_frames: 5
+    stages: [free_move]
+  skip_stages: [dexterous_contact]
 
 stage_source:
   mode: predict
@@ -39,29 +46,35 @@ stage_source:
     device: cuda
     single_frame: true
 
+stages:
+  ids:
+    4:
+      name: dexterous_contact
+      cameras: [left_wrist]
+      prompt: "the insertion target"
+    5:
+      name: dexterous_contact
+      cameras: [right_wrist]
+      prompt: "the insertion target"
+
 grounding:
-  dino:
-    checkpoint: /mnt/hzx/data/ckpt/base_models/groundingdino_swint_ogc.pth
-  reset_detector: dino
-  grounder: qwen
+  reset_detector: qwen
   qwen:
-    max_new_tokens: 16
-    output_mode: flat_array
-    reset_multi_max_new_tokens: 192
-    board_pad: 6
+    max_new_tokens: 64
   box_threshold: 0.22
   text_threshold: 0.18
   max_box_area_ratio: 0.5
   keep_top_k: 1
   reground_on_prompt_change: true
   invalidate_non_primary_on_lost: true
-  min_mask_area_ratio: 0.002
+  min_mask_area_ratio: 0.001
   verify_wrist_target: false
   ground_every_step: false
 
 tracker:
   backend: sam2_memory
-  sam2_checkpoint: "/mnt/hzx/data/ckpt/base_models/sam2.1_hiera_small.pt"
+  sam2_checkpoint: "/mnt/hzx/data/ckpt/base_models/sam2.1_hiera_large.pt"
+  sam2_model_cfg: "configs/sam2.1/sam2.1_hiera_l.yaml"
   memory_frames: 24
 
 deploy:
@@ -72,6 +85,3 @@ deploy:
 
 render:
   debug_overlay: true
-
-vlm:
-  model_path: /mnt/hzx/data/ckpt/base_models/Qwen3-VL-8B-Instruct

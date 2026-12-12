@@ -1,0 +1,6 @@
+extends: [letter_slow_qwen_fast_router_local, ../../agent/slow/astra, _vlm]
+
+agents:
+  fast:
+    # After placing a letter, wait for the arm to withdraw from the board.
+    wait_for_retreat: true

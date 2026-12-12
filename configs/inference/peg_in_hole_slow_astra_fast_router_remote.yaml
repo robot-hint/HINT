@@ -1,9 +1,0 @@
-extends: [peg_in_hole_slow_qwen_fast_router_remote, ../_astra]
-
-output:
-  root: outputs
-  log_dir: outputs/logs
-  render_image: render_image/peg_in_hole_astra
-
-visual_steering_interface:
-  agent_output_resolution: [224, 224]

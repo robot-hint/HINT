@@ -11,7 +11,7 @@ import yaml
 
 
 PROJECT_ROOT = Path(__file__).resolve().parents[3]
-DEFAULT_CONFIG_PATH = PROJECT_ROOT / "configs" / "data" / "letter_slow_qwen_fast_router_remote.yaml"
+DEFAULT_CONFIG_PATH = PROJECT_ROOT / "configs" / "data" / "letter_slow_qwen_fast_router.yaml"
 
 
 def deep_merge_mappings(

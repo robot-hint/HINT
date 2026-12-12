@@ -74,7 +74,7 @@ def test_slow_and_fast_models_are_independently_configured(monkeypatch):
 
 
 def test_compact_vlm_routes_one_camera_and_progress():
-    config = load_reasoning_config('configs/inference/classify_slow_qwen_fast_vlm_remote.yaml')
+    config = load_reasoning_config('configs/inference/local/classify_slow_qwen_fast_vlm_local.yaml')
     config['stage_aware']['progress_gate'] = False
     model = Mock()
     model.generate.return_value = '1 0.40'
@@ -98,7 +98,7 @@ def test_compact_vlm_routes_one_camera_and_progress():
 
 
 def test_compact_vlm_marks_subtask_complete_at_threshold():
-    config = load_reasoning_config('configs/inference/classify_slow_qwen_fast_vlm_remote.yaml')
+    config = load_reasoning_config('configs/inference/local/classify_slow_qwen_fast_vlm_local.yaml')
     model = Mock()
     model.generate.return_value = '0 0.95'
     prediction = VLMStagePredictor(config, model=model).predict(
@@ -108,7 +108,7 @@ def test_compact_vlm_marks_subtask_complete_at_threshold():
 
 
 def test_compact_vlm_rejects_unavailable_camera():
-    config = load_reasoning_config('configs/inference/classify_slow_qwen_fast_vlm_remote.yaml')
+    config = load_reasoning_config('configs/inference/local/classify_slow_qwen_fast_vlm_local.yaml')
     model = Mock()
     model.generate.return_value = '2 0.10'
     with pytest.raises(ValueError, match='unavailable cameras'):
@@ -124,7 +124,7 @@ def test_spatial_loss_does_not_request_semantic_replanning():
 
 def test_slow_prompt_is_cached_between_events(monkeypatch):
     from hint.agents.slow.task_manager import manager
-    config = load_reasoning_config('configs/data/classify_slow_qwen_fast_router_remote.yaml')
+    config = load_reasoning_config('configs/data/classify_slow_qwen_fast_router.yaml')
     config['vlm']['generate_prompt'] = True
     generate = Mock(return_value='the apple')
     monkeypatch.setattr(manager, 'resolve_target_phrase', generate)
@@ -156,7 +156,7 @@ def test_session_rejects_stale_grounding_and_semantic_results():
 
 
 def test_semantic_revision_does_not_mutate_state_before_commit():
-    config = load_reasoning_config('configs/data/classify_slow_qwen_fast_router_remote.yaml')
+    config = load_reasoning_config('configs/data/classify_slow_qwen_fast_router.yaml')
     model = Mock()
     model.generate.return_value = json.dumps(dict(subtask_index=1, target_id=None, placement_id=None,
                                                   instruction='', target=''))
@@ -168,7 +168,7 @@ def test_semantic_revision_does_not_mutate_state_before_commit():
 
 def test_fast_completion_event_is_edge_triggered_and_resettable():
     from hint.agents.fast.agent import FastAgent
-    config = load_reasoning_config('configs/data/classify_slow_qwen_fast_router_remote.yaml')
+    config = load_reasoning_config('configs/data/classify_slow_qwen_fast_router.yaml')
     agent = FastAgent(config)
     output = StageClassifierOutput.from_payload(
         {'stage_id': 1, 'event': 'subtask_completed'}, default_stage='free_move')
@@ -186,7 +186,7 @@ def test_online_vlm_completion_revises_once_without_stage_double_advance(monkeyp
     from hint.runtime import pipeline
     from hint.interface.highlighting import MaskRenderConfig
     from hint.tasks import build_subtask_manager
-    config = load_reasoning_config('configs/data/classify_slow_qwen_fast_router_remote.yaml')
+    config = load_reasoning_config('configs/data/classify_slow_qwen_fast_router.yaml')
     fast = FastAgent(config)  # Annotation mode avoids loading a model for this test.
     config['agents'] = {'fast': {'backend': 'vlm'}}
     model = Mock()

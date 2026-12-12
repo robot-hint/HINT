@@ -1,0 +1,11 @@
+# Local slow model. QWEN_MODEL_PATH and QWEN_MODEL_CLASS take precedence.
+vlm:
+  model_path: /data/checkpoints/base_models/Qwen3-VL-8B-Instruct
+  model_class: auto
+  generate_prompt: false
+  max_new_tokens: 48
+
+grounding:
+  grounder: qwen
+  qwen:
+    board_pad: 6

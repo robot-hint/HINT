@@ -1,6 +1,0 @@
-extends: [letter_slow_qwen_fast_router_remote, ../_astra]
-
-output:
-  root: outputs
-  log_dir: outputs/logs
-  render_image: render_image/letter_astra

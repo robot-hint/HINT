@@ -7,26 +7,51 @@ from the repository root after [installation](../SETUP.md).
 
 ## Reference configs
 
-Task presets follow `<task>_slow_<astra|qwen>_fast_<router|vlm>_<local|remote>.yaml`.
-The suffix selects the host's checkpoint paths. `local` uses the Piper
-workstation under `/mnt/hzx/`. `remote` uses server paths under `/data/`.
+Offline presets live in `configs/data/` as
+`<task>_slow_<astra|qwen>_fast_router.yaml` and use server paths under `/data/`.
+Online presets live in `configs/inference/local/` or `configs/inference/remote/`
+and follow `<task>_slow_<astra|qwen>_fast_<router|vlm>_<local|remote>.yaml`.
+`local/` uses the Piper workstation under `/mnt/hzx/`. `remote/` uses server
+paths under `/data/`. Shared defaults stay in `_base.yaml`.
 In offline presets the router reads recorded stages. During inference the
 router predicts stages and the VLM monitor selects cameras and tracks actions.
 
 | Task | Offline router | Online router | Online VLM monitor |
 | --- | --- | --- | --- |
-| `classify` | [Qwen remote](../configs/data/classify_slow_qwen_fast_router_remote.yaml) · [Astra remote](../configs/data/classify_slow_astra_fast_router_remote.yaml) | [Qwen remote](../configs/inference/classify_slow_qwen_fast_router_remote.yaml) · [Qwen local](../configs/inference/classify_slow_qwen_fast_router_local.yaml) · [Astra remote](../configs/inference/classify_slow_astra_fast_router_remote.yaml) | [Qwen remote](../configs/inference/classify_slow_qwen_fast_vlm_remote.yaml) · [Astra remote](../configs/inference/classify_slow_astra_fast_vlm_remote.yaml) |
-| `letter` | [Qwen remote](../configs/data/letter_slow_qwen_fast_router_remote.yaml) · [Astra remote](../configs/data/letter_slow_astra_fast_router_remote.yaml) | [Qwen remote](../configs/inference/letter_slow_qwen_fast_router_remote.yaml) · [Qwen local](../configs/inference/letter_slow_qwen_fast_router_local.yaml) · [Astra remote](../configs/inference/letter_slow_astra_fast_router_remote.yaml) | [Qwen remote](../configs/inference/letter_slow_qwen_fast_vlm_remote.yaml) |
-| `peg_in_hole` | [Qwen remote](../configs/data/peg_in_hole_slow_qwen_fast_router_remote.yaml) · [Astra remote](../configs/data/peg_in_hole_slow_astra_fast_router_remote.yaml) | [Qwen remote](../configs/inference/peg_in_hole_slow_qwen_fast_router_remote.yaml) · [Qwen local](../configs/inference/peg_in_hole_slow_qwen_fast_router_local.yaml) · [Astra remote](../configs/inference/peg_in_hole_slow_astra_fast_router_remote.yaml) | [Qwen remote](../configs/inference/peg_in_hole_slow_qwen_fast_vlm_remote.yaml) |
+| `classify` | [Qwen](../configs/data/classify_slow_qwen_fast_router.yaml) · [Astra](../configs/data/classify_slow_astra_fast_router.yaml) | [Qwen remote](../configs/inference/remote/classify_slow_qwen_fast_router_remote.yaml) · [Qwen local](../configs/inference/local/classify_slow_qwen_fast_router_local.yaml) · [Astra local](../configs/inference/local/classify_slow_astra_fast_router_local.yaml) | [Qwen local](../configs/inference/local/classify_slow_qwen_fast_vlm_local.yaml) · [Astra local](../configs/inference/local/classify_slow_astra_fast_vlm_local.yaml) |
+| `letter` | [Qwen](../configs/data/letter_slow_qwen_fast_router.yaml) · [Astra](../configs/data/letter_slow_astra_fast_router.yaml) | [Qwen remote](../configs/inference/remote/letter_slow_qwen_fast_router_remote.yaml) · [Qwen local](../configs/inference/local/letter_slow_qwen_fast_router_local.yaml) | [Astra local](../configs/inference/local/letter_slow_astra_fast_vlm_local.yaml) |
+| `peg_in_hole` | [Qwen](../configs/data/peg_in_hole_slow_qwen_fast_router.yaml) · [Astra](../configs/data/peg_in_hole_slow_astra_fast_router.yaml) | [Qwen remote](../configs/inference/remote/peg_in_hole_slow_qwen_fast_router_remote.yaml) · [Qwen local](../configs/inference/local/peg_in_hole_slow_qwen_fast_router_local.yaml) | |
 
-Astra router presets use `OPENAI_API_KEY` and share [`_astra.yaml`](../configs/_astra.yaml).
+Astra router presets use `OPENAI_API_KEY` and share [`astra.yaml`](../configs/agent/slow/astra.yaml).
 One reset request returns the complete plan and first pick box. Offline
 classify and letter read instructions from LeRobot episode metadata. Peg
 uses `meta/episode_prompts.jsonl`. The classify Astra + VLM deployment
 uses Chat Completions with `HINT_SLOW_MODEL`, `HINT_SLOW_BASE_URL` and
 `HINT_SLOW_API_KEY`. See [online reasoning](agent_architecture.md#online-slow-reasoning).
 
-Each directory has its own `_base.yaml`. A single `extends` name or a list
+## Shared agent settings
+
+| File | Shared settings |
+| --- | --- |
+| [agent/slow/qwen.yaml](../configs/agent/slow/qwen.yaml) | Slow Qwen3-VL-8B model, prompt generation and grounding defaults |
+| [agent/fast/vlm.yaml](../configs/agent/fast/vlm.yaml) | Fast Qwen3-VL-2B monitor, image sizes, gripper input and timing |
+| [inference/local/_base.yaml](../configs/inference/local/_base.yaml) | Piper paths for slow Qwen and DINO |
+| [inference/local/_vlm.yaml](../configs/inference/local/_vlm.yaml) | Piper path for fast Qwen and overrides that disable the stage predictor |
+
+For offline monitor replay, a YAML in `configs/data/` can combine an existing
+task preset with the fast model. For example, use the following file with
+`scripts/eval_vlm_router.py --config`.
+
+```yaml
+extends: [classify_slow_qwen_fast_router, ../agent/fast/vlm]
+```
+
+The fast profile only sets `agents.fast`. Dataset export continues to use
+the recorded stage annotations. The data and inference base files select
+JSON and flat-array grounding output respectively. The local inference
+presets retain task options such as `wait_for_retreat` for spelling.
+
+A single `extends` name or a list
 of names is resolved relative to the child file. Parents merge left to right,
 then the child overrides them. Nested maps merge and lists replace. Check the
 machine-specific paths before running. YAML values do not expand environment
@@ -58,7 +83,7 @@ frames must align with parquet rows.
 Create `configs/data/my_classify.yaml`:
 
 ```yaml
-extends: classify_slow_qwen_fast_router_remote
+extends: classify_slow_qwen_fast_router
 vlm:
   model_path: /absolute/path/to/Qwen3-VL-8B-Instruct
 grounding:
@@ -153,7 +178,7 @@ color/shape vocabulary from the data config plus
 ```bash
 python -m hint.dataset_export.tools.annotate_peg_in_hole_prompts \
   --dataset-root /absolute/path/to/lerobot_dataset \
-  --config configs/data/peg_in_hole_slow_qwen_fast_router_remote.yaml
+  --config configs/data/peg_in_hole_slow_qwen_fast_router.yaml
 ```
 
 The command writes `<dataset-root>/meta/episode_prompts.jsonl` by default
@@ -171,7 +196,7 @@ Create `configs/inference/my_classify.yaml`. Set the same Qwen, DINO, and SAM2
 paths as above, plus the trained router checkpoint:
 
 ```yaml
-extends: classify_slow_qwen_fast_router_remote
+extends: remote/classify_slow_qwen_fast_router_remote
 output:
   root: outputs
   log_dir: outputs/logs
@@ -219,14 +244,18 @@ One service process maintains one active episode.
 The Piper client sends `robot_state` as a JSON array of 14 values. Supply effort
 or explicit low-dimensional inputs for a router trained with state and effort.
 For the trained router, `low_dim_window` is a 12×28 JSON array ordered oldest to
-newest. Build it at the training sampling rate; the server's fallback history
-advances once per request, which can be slower.
+newest. Build it at the training sampling rate. Without a window, the
+trained router repeats the current observation to fill its input.
+
+Both monitors rely on the deployment client for sensor history. Configure
+`lowdim_provider.history_len` and `lowdim_provider.fps` on Piper (12 rows
+at 30 Hz by default). Match `agents.fast.window_fps` on the VLM monitor.
+Send the latest window on every request to enable motion-based decisions.
 
 The stage-free sorting and spelling monitors ignore effort by default.
-For insertion, `peg_in_hole_slow_qwen_fast_vlm_remote.yaml` enables
-`agents.fast.use_force` to read joint and jaw torques from the existing
-Piper window. Set it to `false` to omit torques from Qwen and the decision
-rules. A state-only 12×14 window also works. See
+Insertion monitoring can set `agents.fast.use_force` to read joint and jaw
+torques from the existing Piper window. Set it to `false` to omit torques
+from Qwen and the decision rules. A state-only 12×14 window also works. See
 [contact tracking](agent_architecture.md#contact-tracking-and-spelling)
 for the placement handoff and missing-signal behavior.
 See the [monitor interface](agent_architecture.md#monitor-interface-and-piper-deployment)

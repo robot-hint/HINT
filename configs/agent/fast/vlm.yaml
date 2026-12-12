@@ -1,0 +1,21 @@
+# Pick/place monitor shared by replay and live inference.
+agents:
+  fast:
+    backend: vlm
+    mode: pick_place
+    prompt: history
+    window_fps: 30  # Match deployment lowdim_provider.fps
+    # New camera and completion candidates need consecutive observations.
+    stability_frames: 2
+    stability_sec: 0.075
+    max_gap_sec: 0.5
+    global_side: 384
+    wrist_side: 160
+    # Piper state[6,13] in metres. Effort is ignored.
+    use_gripper: true
+    use_force: false
+    open_width: 0.04
+    model:
+      backend: local
+      model_path: /data/checkpoints/base_models/Qwen3-VL-2B-Instruct
+      model_class: auto

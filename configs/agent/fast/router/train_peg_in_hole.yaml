@@ -1,6 +1,7 @@
-# Legacy single-task manipulation-pattern baseline. The paper run uses
-# train_manipulation_pattern_joint.yaml.
-#   python -m pattern.train --config configs/pattern/train_letter.yaml
+# Legacy single-task manipulation-pattern baseline for peg_in_hole.
+# The paper run uses train_manipulation_pattern_joint.yaml.
+# Run:
+#   python -m hint.agents.fast.router.train --config configs/agent/fast/router/train_peg_in_hole.yaml
 
 dataset:
   camera_keys:
@@ -9,7 +10,7 @@ dataset:
     right_wrist: images.right_wrist
   state_key: state
   effort_key: effort
-  root: /dataset/robot/real_world/piper/lerobot/letter/piper_letter_v2_annotation_debug_merged
+  root: /dataset/robot/real_world/piper/lerobot/peg_in_hole/peg_in_hole_v4
   val_ratio: 0.1
   seed: 0
   image_height: 120
@@ -20,10 +21,10 @@ dataset:
   streaming_decode_chunk_size: 16
 
 train:
-  output_dir: /data/checkpoints/finetuned/reasonvla/stage/piper_letter/letter_v2_progress_debug
-  epochs: 50
-  batch_size: 128
-  num_workers: 32
+  output_dir: /data/checkpoints/finetuned/reasonvla/stage/peg_in_hole/piper_peg_in_hole_v4
+  epochs: 30
+  batch_size: 64
+  num_workers: 16
   lr:
     lr: 5.0e-5
     lr_scheduler: warmup_cosine
@@ -52,7 +53,7 @@ model:
     hidden_dim: 128
     stem_hidden_channels: 32
     pretrained: true
-    # Recommended: finetune ResNet18 layers 3+4. Use [4] only if data is scarce.
+    # 57 episodes: prefer [4] only if overfitting; start with [3, 4] like letter.
     finetune_layers: [3, 4]
 
   lowdim_encoder:
@@ -67,12 +68,11 @@ model:
     dropout: 0.0
 
 wandb:
-  enabled: true
+  enabled: false
   project: manipulation-pattern-router
   entity: null
-  name: null
+  name: peg_in_hole_v4
 
 device: cuda
-# Multi-GPU training via nn.DataParallel (single process).
 multi_gpu: true
-gpu_ids: [0,1,2,3]
+gpu_ids: [2, 3]

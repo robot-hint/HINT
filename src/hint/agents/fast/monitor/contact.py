@@ -4,23 +4,13 @@ from dataclasses import dataclass
 import numpy as np
 
 
-def read_effort(window, low_dim, *, elapsed, fps):
+def explicit_effort(low_dim):
     """Piper effort is joint and jaw torque, not a Cartesian force measurement."""
     if low_dim is not None:
         vector = np.asarray(low_dim, dtype=float).reshape(-1)
         if vector.size == 28 and np.isfinite(vector[14:]).all():
-            return vector[14:]
-    if window is None:
-        return None
-    rows = np.asarray(window)
-    if rows.ndim != 2 or rows.shape[1] != 28 or len(rows) == 0:
-        return None
-    # Median over at most the last 100 ms. No samples before this action or gap.
-    count = min(max(1, round(.1 * fps)), int(elapsed * fps) + 1)
-    recent = np.asarray(rows[-count:, 14:], dtype=float)
-    if not np.isfinite(recent).all() or not recent.any():
-        return None
-    return np.median(recent, axis=0)
+            return vector[14:].copy()
+    return None
 
 
 def torque_prompt(effort):
@@ -37,32 +27,35 @@ class PlacementContact:
 
     lowest_angle: float = np.inf
     slow_since: float | None = None
-    elbow_load: float | None = None
+    supported: bool = False
 
-    def near_target(self, history, arm, elapsed, effort):
-        now, pose = history.samples[-1]
+    def near_target(self, now, pose, arm, current, previous, effort):
         j = arm * 7
         self.lowest_angle = min(self.lowest_angle, pose[j+1])
-        # Wait for the shoulder to reverse after lifting. Compare the first
-        # three joints over real time so changing the request rate is harmless.
-        prev = next(((t, p) for t, p in reversed(history.samples) if now - t >= .25), None)
-        if prev is None or elapsed < 1.5 or pose[j+1] - self.lowest_angle < .1:
-            self.slow_since = self.elbow_load = None
-            return False
-        t, old = prev
-        speed = np.linalg.norm(pose[j:j+3] - old[j:j+3]) / (now - t)
-        if speed > .09:
-            self.slow_since = self.elbow_load = None
+        velocity = current.velocity(.3) if current is not None else None
+        if (velocity is None or pose[j+1] - self.lowest_angle < .1
+                or np.linalg.norm(velocity[j:j+3]) > .09):
+            self.slow_since = None
+            self.supported = False
             return False
         if self.slow_since is None:
             self.slow_since = now
-        # Contact can unload the elbow while the jaw is still holding the part.
-        # Require slow motion as well. Gravity and inertia also change torque.
-        support = False
-        if effort is not None:
-            load = abs(effort[j+2])
-            self.elbow_load = max(self.elbow_load or 0., load)
-            support = self.elbow_load - load > .45 and abs(effort[j+6]) > .65
-        else:
-            self.elbow_load = None
-        return now - self.slow_since >= .5 or support
+        # Compare filtered loads from two consecutive windows. Do not
+        # accumulate torques or infer sample spacing from arrival times.
+        before = previous.effort if previous is not None else None
+        if effort is None or before is None:
+            self.supported = False
+        elif now > self.slow_since:
+            unloading = abs(before[j+2]) - abs(effort[j+2]) > .45
+            self.supported = (self.supported or unloading) and abs(effort[j+6]) > .65
+        if self.supported:
+            return True
+        if now - self.slow_since < .5:
+            return False
+        # A pause alone cannot establish alignment.
+        n = 1 + int((now - self.slow_since) * current.fps)
+        span = np.ptp(current.states[-n:, j:j+7], axis=0)
+        if span[:6].max() < .001 and span[6] < .001:  # 1 mrad or 1 mm
+            self.slow_since = None
+            return False
+        return True

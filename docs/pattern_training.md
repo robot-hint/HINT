@@ -2,7 +2,7 @@
 
 Train a router that predicts the manipulation stage, active camera, and stage
 progress. Run commands from the repository root after [installation](../SETUP.md).
-Configuration files live in [configs/pattern](../configs/pattern).
+Configuration files live in [configs/agent/fast/router](../configs/agent/fast/router).
 Source code lives in the root [pattern](../pattern) directory. Install from the
 repository root with `python -m pip install --no-deps -e .`, then use the module
 commands below.
@@ -110,8 +110,8 @@ The predict command lives in
 
 ## Train
 
-Copy a YAML from [`configs/pattern`](../configs/pattern) and override paths.
-[`train_manipulation_pattern_joint.yaml`](../configs/pattern/train_manipulation_pattern_joint.yaml)
+Copy a YAML from [`configs/agent/fast/router`](../configs/agent/fast/router) and override paths.
+[`train_manipulation_pattern_joint.yaml`](../configs/agent/fast/router/train_manipulation_pattern_joint.yaml)
 is the multi-task reference; the `train_*.yaml` files are single-task. Nested
 maps merge; lists replace. Keep `model` as supplied for Piper data.
 
@@ -130,7 +130,7 @@ train:
 ```
 
 ```bash
-CUDA_VISIBLE_DEVICES=0 python -m hint.agents.fast.router.train --config configs/pattern/my_train.yaml
+CUDA_VISIBLE_DEVICES=0 python -m hint.agents.fast.router.train --config configs/agent/fast/router/my_train.yaml
 ```
 
 Each source needs a unique `task` name (a split id, not a `configs/tasks/` name).
@@ -142,7 +142,7 @@ the YAML; relative `train.output_dir` uses the working directory.
 Training writes `best.pt` (best val stage accuracy), `last.pt`, `epoch_*.pt`,
 `split.json`, and `low_dim_stats.npz` under `train.output_dir`. Keep `split.json`
 with the checkpoint. Remaining eval fields are in
-[`eval.yaml`](../configs/pattern/eval.yaml).
+[`eval.yaml`](../configs/agent/fast/router/eval.yaml).
 
 For a joint checkpoint, `dataset.task` must be one of the training source names;
 evaluation uses that source's saved val episodes unless you set `eval.episodes`.
@@ -158,7 +158,7 @@ eval:
 ```
 
 ```bash
-CUDA_VISIBLE_DEVICES=0 python -m hint.agents.fast.router.evaluation.evaluate --config configs/pattern/my_eval.yaml
+CUDA_VISIBLE_DEVICES=0 python -m hint.agents.fast.router.evaluation.evaluate --config configs/agent/fast/router/my_eval.yaml
 ```
 
 Online serving: set `stage_source.predict.checkpoint` in an

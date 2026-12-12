@@ -206,11 +206,11 @@ def _resolve_low_dim(
 
 
 def _parse_low_dim_window(raw: str | None) -> list[list[float]] | None:
-    """Dense ``[low_history, state ++ effort]`` window (past → current), as sent.
+    """Deployment-sampled state and optional effort, oldest to newest.
 
-    The sender owns the window contract: it buffers at control rate, subsamples to
-    the training FPS and pads the episode start, so it arrives ready for the
-    predictor. ``None`` means the predictor falls back to its own rolling buffer.
+    Neither monitor reconstructs sensor history from HTTP arrival times.
+    Missing windows disable VLM velocity checks. The trained router pads
+    its input with the current observation alone.
     """
     if raw is None or not raw.strip():
         return None

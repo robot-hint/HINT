@@ -105,11 +105,15 @@ Details live in the docs — do not edit the examples in place.
 | Task spec            | `configs/tasks/`     | [Add a task](docs/task_configuration.md)                              |
 | Offline dataset prep | `configs/data/`      | [Data processing](docs/data_and_inference.md#offline-data-processing) |
 | Online HINT service  | `configs/inference/` | [Online inference](docs/data_and_inference.md#online-inference)       |
-| Pattern router       | `configs/pattern/`   | [Router training](docs/pattern_training.md)                           |
+| Slow agent (Astra)   | `configs/agent/slow/astra.yaml` | [Online reasoning](docs/agent_architecture.md#online-slow-reasoning) |
+| Slow agent (Qwen)    | `configs/agent/slow/qwen.yaml` | [Shared model settings](docs/data_and_inference.md#shared-agent-settings) |
+| Fast agent (VLM)     | `configs/agent/fast/vlm.yaml` | [Shared model settings](docs/data_and_inference.md#shared-agent-settings) |
+| Fast agent (router)  | `configs/agent/fast/router/` | [Router training](docs/pattern_training.md) |
 | π₀.₅                 | `policy/pi` configs  | [π₀.₅ training and serving](docs/pi_policy.md)                        |
 
 
-Data and inference presets follow `<task>_slow_<astra|qwen>_fast_<router|vlm>_<local|remote>.yaml`.
+Data presets follow `<task>_slow_<astra|qwen>_fast_router.yaml`.
+Inference presets use `<task>_slow_<astra|qwen>_fast_<router|vlm>_<local|remote>.yaml`.
 The last component selects checkpoint paths for the deployment host.
 Task YAML is selected by `task.name`.
 Reference configs per task are listed in
@@ -131,7 +135,7 @@ to check highlighting before a full export:
 
 ```bash
 python -m hint.dataset_export.preprocessing.prepare_dataset \
-  --config configs/data/letter_slow_qwen_fast_router_remote.yaml \
+  --config configs/data/letter_slow_qwen_fast_router.yaml \
   --src-root /path/to/annotated_dataset \
   --dst-root /path/to/rendered_dataset \
   --gpu-ids 0 --num-workers 1 --limit 1
@@ -146,7 +150,7 @@ Policy field mapping (`semantic_grounding_keys`): [π₀.₅ data](docs/pi_polic
 **Pattern router** (from the repository root):
 
 ```bash
-python -m hint.agents.fast.router.train --config configs/pattern/train_manipulation_pattern_joint.yaml
+python -m hint.agents.fast.router.train --config configs/agent/fast/router/train_manipulation_pattern_joint.yaml
 ```
 
 **π₀.₅** (from `policy/pi/`):
@@ -173,7 +177,7 @@ If you change either port, update `--hint-url` and any replay `--server`.
 
 ```bash
 CUDA_VISIBLE_DEVICES=0 \
-REASONING_AGENT_CONFIG=configs/inference/letter_slow_qwen_fast_router_remote.yaml \
+REASONING_AGENT_CONFIG=configs/inference/remote/letter_slow_qwen_fast_router_remote.yaml \
 python -m hint.serving.api_server
 ```
 

@@ -1,4 +1,4 @@
-extends: [letter_slow_qwen_fast_router_remote, ../_astra]
+extends: [letter_slow_qwen_fast_router, ../agent/slow/astra]
 
 dataset:
   task_context:

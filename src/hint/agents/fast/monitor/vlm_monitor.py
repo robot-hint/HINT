@@ -4,14 +4,15 @@ from __future__ import annotations
 from collections import deque
 import inspect
 import logging
+import math
 import re
 import time
 
 import numpy as np
 from PIL import Image
 
-from hint.agents.fast.monitor.contact import PlacementContact, read_effort, torque_prompt
-from hint.agents.fast.monitor.history import StateHistory, describe_window
+from hint.agents.fast.monitor.contact import PlacementContact, explicit_effort, torque_prompt
+from hint.agents.fast.monitor.history import ProprioWindow
 from hint.agents.fast.monitor.stability import PendingSwitch
 from hint.agents.fast.monitor.types import MonitorInput, MonitorPrediction, StagePredictor, StagePrediction
 from hint.agents.fast.router.runtime.registry import StageRegistry
@@ -27,23 +28,26 @@ def _resize(image, side, factor):
 
 
 class VLMMonitor:
-    """One history per active instruction. Camera handoffs keep that history."""
+    """Compare the incoming sensor window with the preceding request only."""
 
     def __init__(self, config, *, model=None):
         self.cfg = config["agents"]["fast"]
+        self.use_gripper = self.cfg.get("use_gripper", True)
         self.use_force = self.cfg.get("use_force", False)
         self.contact_tracking = self.cfg.get("contact_tracking", False)
         self.wait_for_retreat = self.cfg.get("wait_for_retreat", False)
-        if not all(isinstance(flag, bool) for flag in (self.use_force, self.contact_tracking, self.wait_for_retreat)):
-            raise ValueError("use_force, contact_tracking and wait_for_retreat must be booleans")
+        if not all(isinstance(flag, bool) for flag in (
+            self.use_gripper, self.use_force, self.contact_tracking, self.wait_for_retreat,
+        )):
+            raise ValueError("use_gripper, use_force, contact_tracking and wait_for_retreat must be booleans")
         if self.wait_for_retreat and self.contact_tracking:
             raise ValueError("Select one placement rule: contact_tracking or wait_for_retreat")
         self.min_grasp = float(self.cfg.get("min_grasp_width", .008))
         if not 0 <= self.min_grasp < self.cfg.get("open_width", .04):
             raise ValueError("min_grasp_width must be nonnegative and below open_width")
         self.style = self.cfg.get("prompt", "history")
-        if any(self.cfg.get(key, 1) <= 0 for key in ("pick_seconds", "place_seconds", "global_side", "wrist_side")):
-            raise ValueError("Monitor image sizes and durations must be positive")
+        if any(self.cfg.get(key, 1) <= 0 for key in ("global_side", "wrist_side")):
+            raise ValueError("Monitor image sizes must be positive")
         if self.style not in {"gripper", "visual", "visibility", "state", "history"}:
             raise ValueError(f"Unknown monitor prompt {self.style!r}")
         self.frames = max(1, int(self.cfg.get("stability_frames", 2)))
@@ -52,13 +56,13 @@ class VLMMonitor:
         if self.max_gap <= 0:
             raise ValueError("max_gap_sec must be positive")
         self.window_fps = float(self.cfg.get("window_fps", 30))
-        if self.window_fps <= 0:
+        if not math.isfinite(self.window_fps) or self.window_fps <= 0:
             raise ValueError("window_fps must be positive")
-        self.history = StateHistory(self.cfg.get("history_seconds", .8), self.cfg.get("history_samples", 8))
         self.pending_open = PendingSwitch()
         self.pending_release = PendingSwitch()
         self.pending_camera = PendingSwitch()
         self.pending_done = PendingSwitch()
+        self.pending_empty = PendingSwitch()
         self.recent_scores = deque(maxlen=3)
         self.model = model or get_vlm_backend(config, role="fast")
         processor = getattr(getattr(self.model, "processor", None), "image_processor", None)
@@ -67,21 +71,20 @@ class VLMMonitor:
 
     def reset(self):
         self.key = None
-        self.still_since = self.last_pose = None
-        self.idle_seconds = 0.
+        self.previous_window: ProprioWindow | None = None
+        self.reached = [False, False]
+        self.failed = False
         self.camera = GLOBAL_CAMERA
         self.progress = 0.
-        self.history.clear()
         self._clear_opening()
         self.pending_camera.clear()
         self.pending_done.clear()
         self.recent_scores.clear()
         self.occlusion_wrist = None
-        self.last_width = None
         self.placement = PlacementContact()
-        self.released = self.release_confirmed = False
+        self.released = False
         self.pending_release.clear()
-        self.release_angle = self.release_time = None
+        self.release_angle = None
         self.max_retreat = 0.
         self.last_latency_s = None
 
@@ -120,40 +123,64 @@ class VLMMonitor:
 
     def _clear_opening(self):
         self.pending_open.clear()
+        self.pending_empty.clear()
         self.open_confirmed = False
-        self.arm = self.last_shoulder = None
+        self.arm = None
         self.max_width = 0.
         self.peak_shoulder = -np.inf
 
-    def _placement_release(self, width, shoulder, threshold, now, side):
+    def _placement_release(self, width, shoulder, threshold, now, side, dense, velocity):
+        # Latch release only after sustained reopening. A single bad width
+        # reading must not turn a closed jaw into a completed placement.
+        if not self.released:
+            release_width = self.initial_width + (.008 if self.contact_tracking or self.wait_for_retreat else .002)
+            reopened = width > release_width
+            if reopened:
+                if not self.pending_release.count:
+                    self.release_angle = shoulder
+                self.pending_release.observe("opening", now)
+                self.max_width = max(self.max_width, width)
+                self.released = self.pending_release.ready(now, self.frames, self.dwell)
+            else:
+                self.pending_release.clear()
+                self.max_width = width
+            # A fast release may fall between two policy observations. Only
+            # accept a continuous opening spanning the same debounce interval.
+            # The subsequent close still needs distinct monitor observations.
+            if dense is not None and not self.released:
+                j = self.arm * 7
+                n = max(self.frames, 1 + math.ceil(self.dwell * self.window_fps))
+                widths = dense[:, j + 6]
+                if len(widths) >= n:
+                    runs = np.lib.stride_tricks.sliding_window_view(widths, n)
+                    sustained = np.flatnonzero(np.all(runs > release_width, axis=1))
+                    if sustained.size:
+                        self.released = True
+                        self.release_angle = dense[sustained[0], j + 1]
+                        self.max_width = max(self.max_width, widths.max())
         if self.contact_tracking:
-            # Slender pegs may already be below 10 mm while still held.
-            # Require an actual reopening followed by a separate re-close.
             self.max_width = max(self.max_width, width)
-            if not self.release_confirmed:
-                self.released = width > self.initial_width + .008
-                if self.released:
-                    self.pending_release.observe("opening", now)
-                    self.release_confirmed = self.pending_release.ready(now, self.frames, self.dwell)
-                else:
-                    self.pending_release.clear()
-                    self.max_width = width
-            done = self.release_confirmed and self.max_width - width > .01 and width < threshold
+            done = self.released and self.max_width - width > .01 and width < threshold
         elif self.wait_for_retreat:
-            if not self.released and width > self.initial_width + .008:
-                self.released = True
-                self.release_angle, self.release_time = shoulder, now
-            # Consecutive letters can be picked with the same hand still open.
+            # The arm clears the board and either returns home or reverses
+            # direction to reach for another letter with the same hand.
             done = False
             if self.released:
                 retreat = self.release_angle - shoulder
-                since = now - self.release_time
                 self.max_retreat = max(self.max_retreat, retreat)
-                closed = width < .01 and (retreat > 1.4 or since >= 3.5)
-                open_next = width >= threshold and self.max_retreat - retreat > .025
-                done = self.max_retreat > .4 and (closed or open_next)
+                returning = self.max_retreat - retreat > .025
+                # Piper retracts to a low shoulder angle. A pause partway
+                # through the board motion is insufficient on its own.
+                j = self.arm * 7
+                still = velocity is not None and np.max(np.abs(velocity[j:j+3])) < .1
+                home = shoulder < .7 or (shoulder < 1.1 and still)
+                closed = width < .01 and (home or returning)
+                # When the jaw stays open, a repeated pose cannot confirm
+                # the start of the next reach.
+                reaching = (width >= threshold and returning and velocity is not None
+                            and velocity[self.arm * 7 + 1] > .01)
+                done = self.max_retreat > .4 and (closed or reaching)
         else:
-            self.released |= width > self.initial_width + .002
             done = self.released and width < .01
         hint = "Object released." if self.released else "Carrying the object to a basket."
         if self.wait_for_retreat and not self.released:
@@ -162,18 +189,24 @@ class VLMMonitor:
             hint = f"Carrying the part with the {side} gripper."
         return done, hint
 
-    def _gripper(self, state, placing, now, effort):
+    def _gripper(self, state, placing, now, effort, current, velocity):
         """Piper has two 6-DOF arms, each followed by its jaw width in metres."""
-        if not self.cfg.get("use_gripper", True):
+        if not self.use_gripper:
             return None, "", False
         vec = np.asarray(state, dtype=float).reshape(-1)[:14]
         if vec.size != 14 or not np.isfinite(vec).all():
+            self.pending_open.clear()
+            self.pending_empty.clear()
+            self.pending_release.clear()
             return None, "", False
-        # A prolonged pause must not look like progress. Ignore joint jitter.
-        if self.last_pose is None or np.max(np.abs(vec - self.last_pose)) > .005:
-            self.last_pose = vec.copy()
-            self.still_since = now
-        self.history.append(now, vec)
+        dense = current.states if current is not None else None
+        previous = self.previous_window
+        if dense is not None:
+            for arm in (0, 1):
+                joints = slice(arm * 7, arm * 7 + 3)
+                excursion = np.linalg.norm(np.ptp(dense[:, joints], axis=0))
+                if excursion > .05:
+                    self.reached[arm] = True
         widths = vec[[6, 13]]
         threshold = self.cfg.get("open_width", .04)
         if not placing and not self.open_confirmed and self.arm is not None and widths[self.arm] < threshold:
@@ -181,41 +214,50 @@ class VLMMonitor:
         if self.arm is None and (placing or max(widths) >= threshold):
             self.arm = int(np.argmax(widths))
             self.initial_width = widths[self.arm]
-            self.opened_at = now
         arm = self.arm if self.arm is not None else int(np.argmax(widths))
         width = widths[arm]
         side = ("left", "right")[arm]
         shoulder = vec[7 * arm + 1]
-        delta = 0. if self.last_width is None else width - self.last_width
-        self.last_width = width
-        motion = "opening" if delta > .002 else "closing" if delta < -.002 else "steady"
+        jaw_speed = velocity[7 * arm + 6] if velocity is not None else 0.
+        motion = "opening" if jaw_speed > .02 else "closing" if jaw_speed < -.02 else "steady"
+        if velocity is None:
+            motion = "motion unknown"
         if placing:
             hand = GLOBAL_CAMERA
-            done, hint = self._placement_release(width, shoulder, threshold, now, side)
+            done, hint = self._placement_release(width, shoulder, threshold, now, side, dense, velocity)
         elif self.arm is not None:
             # Count opening and wrist votes concurrently. An isolated spike must
             # not latch this arm through later readings below the open threshold.
             if not self.open_confirmed:
                 self.pending_open.observe(arm, now)
                 self.open_confirmed = self.pending_open.ready(now, self.frames, self.dwell)
-            self.max_width = max(self.max_width, width)
+            if previous is not None and current is not None:
+                jaw = 7 * arm + 6
+                stable_width = min(previous.states[-1, jaw], current.states[-1, jaw], width)
+                self.max_width = max(self.max_width, stable_width)
             self.peak_shoulder = max(self.peak_shoulder, shoulder)
             # A failed empty close must not advance to placement. The shoulder
             # reverses direction as the gripper lifts from the tabletop.
-            lifted = self.peak_shoulder - shoulder > .015
-            # The elbow may lift first while the shoulder stays still.
-            settled = (now - self.opened_at > .8 and abs(delta) < .002
-                       and self.last_shoulder is not None and abs(shoulder - self.last_shoulder) < .01)
-            self.last_shoulder = shoulder
+            lifted = self.peak_shoulder - shoulder > .015 and jaw_speed >= -.02
+            contraction = self.max_width - width
+            # Without torque, require motion of the grasping arm before
+            # accepting a settled partial close. Jaw movement alone can stall.
+            settled = (effort is None and self.reached[arm] and contraction > .018 and abs(jaw_speed) < .02
+                       and velocity is not None and abs(velocity[7 * arm + 1]) < .1)
             loaded = (effort is not None and effort[7 * arm + 6] < -.65
-                      and abs(delta) < .002 and self.max_width - width > .008)
-            done = (self.open_confirmed and self.max_width - width > .001 and width > self.min_grasp
-                    and (loaded or lifted or (settled and self.max_width - width > .018)))
+                      and abs(jaw_speed) < .02 and contraction > .008)
+            done = (velocity is not None and self.open_confirmed and contraction > .003
+                    and width > self.min_grasp and (loaded or lifted or settled))
             hand = ALL_CAMERAS[arm + 1]
             hint = f"The {side} gripper is " + ("lifting the object." if done else "open for grasping.")
             if width <= self.min_grasp:
-                self._clear_opening()
-                hand = GLOBAL_CAMERA
+                self.pending_empty.observe(arm, now)
+                if self.pending_empty.ready(now, self.frames, self.dwell):
+                    self.failed = self.open_confirmed
+                    self._clear_opening()
+                    hand = GLOBAL_CAMERA
+            else:
+                self.pending_empty.clear()
         else:
             hand, hint, done = GLOBAL_CAMERA, "Both grippers are closed, still reaching.", False
         if self.style in {"state", "history"}:
@@ -226,7 +268,7 @@ class VLMMonitor:
                      f" Jaw gap (mm) L={widths[0]*1000:.0f} R={widths[1]*1000:.0f}, {side} {motion}.")
         return hand, hint, done
 
-    def _route(self, scores, hand, lost, wrist_lost, placing, now, near_target=False):
+    def _route(self, scores, hand, lost, wrist_lost, placing, now, near_target=False, velocity=None):
         best = max(scores, key=scores.get)
         if wrist_lost or self.occlusion_wrist not in scores:
             self.occlusion_wrist = None
@@ -236,7 +278,12 @@ class VLMMonitor:
                 wrist = ALL_CAMERAS[self.arm + 1]
                 # Keep the alignment view until the part is released. Losing the
                 # image falls back to global. A lost track can be re-grounded.
-                aligned = self.placement.slow_since is not None and scores.get(wrist, 0.) >= .75
+                # A close-up can look convincing during a vertical descent
+                # or a pause. Fast-track a visual vote only when the carrying
+                # arm is making a small lateral correction as well.
+                aligned = (hand is not None and self.placement.slow_since is not None
+                           and velocity is not None and abs(velocity[self.arm * 7]) > .01
+                           and scores.get(wrist, 0.) >= .75)
                 if wrist in scores and (near_target or aligned or self.camera == wrist or lost):
                     best = wrist
         elif hand is not None and hand != GLOBAL_CAMERA:
@@ -274,13 +321,22 @@ class VLMMonitor:
             self.pending_done.clear()
             return False
         self.pending_done.observe("done", now)
-        if not self.pending_done.ready(now, self.frames, self.dwell):
-            return False
-        # Use only the previous confirmed action progress. Persistent physical
-        # evidence can override the gate, but a timer alone can never do so.
-        limit = self.cfg.get("override_after_frames", 4)
-        return (self.progress >= self.cfg.get("completion_progress", .55)
-                or (limit > 0 and self.pending_done.count >= limit))
+        return self.pending_done.ready(now, self.frames, self.dwell)
+
+    def _update_progress(self, placing, camera, hand, complete):
+        """Display feedback cannot complete an action or switch the camera."""
+        visual_median = float(np.median(self.recent_scores))
+        estimate = self.progress if self.use_gripper else visual_median
+        if hand is not None:
+            if any(self.reached):
+                estimate = min(.65, visual_median)
+            if not placing and self.open_confirmed:
+                estimate = max(.68, min(.9, visual_median))
+            if placing and self.contact_tracking and camera != GLOBAL_CAMERA:
+                estimate = max(.7, estimate)
+            if placing and self.released:
+                estimate = max(.8, estimate)
+        self.progress = 1. if complete else float(max(self.progress, min(.95, estimate)))
 
     def update(self, sample: MonitorInput) -> MonitorPrediction:
         return self.predict(
@@ -301,7 +357,7 @@ class VLMMonitor:
         if key != self.key:
             self.reset()
             self.key = key
-            self.start = self.last_time = self.window_start = now
+            self.last_time = self.window_start = now
         if now < self.last_time:
             raise ValueError("Monitor timestamps must be monotonic")
         if now - self.last_time > self.max_gap:
@@ -310,36 +366,36 @@ class VLMMonitor:
             self.pending_camera.clear()
             self.pending_release.clear()
             self.pending_done.clear()
-            self.history.clear()
+            self.previous_window = None
             self.recent_scores.clear()
-            self.last_width = self.last_shoulder = None
-            self.idle_seconds += now - self.last_time
+            self.pending_empty.clear()
             self.last_time = self.window_start = now
             self.placement = PlacementContact()
 
-        effort = None
-        if self.use_force:
-            effort = read_effort(low_dim_window, low_dim, elapsed=now-self.window_start, fps=self.window_fps)
-        hand, hint, contact = self._gripper(state, placing, now, effort)
+        explicit = explicit_effort(low_dim) if self.use_force else None
+        current = ProprioWindow.from_request(
+            low_dim_window, elapsed=now - self.window_start, fps=self.window_fps,
+            use_force=self.use_force, explicit_effort=explicit,
+        )
+        effort = current.effort if current is not None else explicit
+        velocity = current.velocity() if current is not None else None
+        hand, hint, contact = self._gripper(state, placing, now, effort, current, velocity)
         hint += torque_prompt(effort)
-        seconds = self.cfg.get("place_seconds", 3.) if placing else self.cfg.get("pick_seconds", 7.)
-        if self.still_since is not None:
-            self.idle_seconds += max(0., now - max(self.still_since + 1., self.last_time))
         self.last_time = now
-        elapsed = max(0., now - self.start - self.idle_seconds)
         if self.style == "history":
-            if hand is not None:
-                hint += describe_window(low_dim_window, elapsed=now-self.window_start, fps=self.window_fps)
+            if hand is not None and current is not None:
+                hint += current.describe()
             status = "unknown" if tracking_valid is None else ("valid" if tracking_valid else "unconfirmed")
             if global_lost or wrist_lost:
                 status = "lost"
-            hint += (f" {self.history.describe()} Previous view {self.camera}, track {status}, "
-                     f"progress {self.progress:.2f}. Elapsed {now-self.start:.1f}s, "
-                     f"active {elapsed:.1f}s, typical duration {seconds:g}s.")
+            hint += (f" Previous view {self.camera}, track {status}, "
+                     f"progress {self.progress:.2f}.")
 
         near_target = False
         if self.contact_tracking and placing and hand is not None:
-            near_target = self.placement.near_target(self.history, self.arm, elapsed, effort)
+            near_target = self.placement.near_target(
+                now, state, self.arm, current, self.previous_window, effort,
+            )
             if near_target:
                 hint += " Motion slowed after lowering. Check for alignment at the destination."
         frames = [_resize(images[n], self.cfg.get("global_side", 384) if n == GLOBAL_CAMERA
@@ -347,23 +403,25 @@ class VLMMonitor:
         questions = self._questions(instruction, names, placing, hint)
         camera_probs, progress_probs = self.model.score_choices(frames, questions)
         scores = dict(zip(names, camera_probs))
-        camera = self._route(scores, hand, global_lost, wrist_lost, placing, now, near_target)
+        camera = self._route(scores, hand, global_lost, wrist_lost, placing, now, near_target, velocity)
         visual = float(np.dot(progress_probs, np.linspace(0, 1, 10)))
         self.recent_scores.append(visual)
-        estimate = .65 * min(elapsed / seconds, .95) + .35 * float(np.median(self.recent_scores))
-        if not placing and self.open_confirmed:
-            estimate = max(.68, estimate)
-        if placing and self.released:
-            estimate = max(.65 if self.wait_for_retreat else .8, estimate)
-        # Never advance the plan based on elapsed time or a single frame.
-        evidence = contact if hand is not None else progress_probs[9] > .6
+        # A missing state must not silently enable visual-only completion.
+        evidence = contact if self.use_gripper else progress_probs[9] > .6
         complete = self._completion(bool(evidence), now)
-        self.progress = 1. if complete else max(self.progress, min(.95, estimate, elapsed / seconds * 1.5))
-        self.last_latency_s = time.perf_counter() - started
+        self._update_progress(placing, camera, hand, complete)
         wrist = hand if hand != GLOBAL_CAMERA else None
+        event = Event.SUBTASK_COMPLETED if complete else Event.CONTINUE
+        self.previous_window = current if hand is not None else None
+        if self.failed:
+            event = Event.EXECUTION_FAILED
+            self.reset()
+            camera = GLOBAL_CAMERA if GLOBAL_CAMERA in scores else camera
+            self.camera = camera
+        self.last_latency_s = time.perf_counter() - started
         return MonitorPrediction(
             cameras=(camera,), progress=self.progress, progress_scope="subtask",
-            event=Event.SUBTASK_COMPLETED.value if complete else Event.CONTINUE.value,
+            event=event.value,
             open_wrist=wrist, visual_progress=visual, camera_scores=scores,
         )
 

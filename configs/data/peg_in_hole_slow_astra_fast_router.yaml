@@ -1,4 +1,4 @@
-extends: [peg_in_hole_slow_qwen_fast_router_remote, ../_astra]
+extends: [peg_in_hole_slow_qwen_fast_router, ../agent/slow/astra]
 
 dataset:
   task_context:

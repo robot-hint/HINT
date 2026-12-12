@@ -8,7 +8,7 @@ PyTorch 2.9.1+cu128, Transformers 4.57.1).
 - Source: `/dataset/robot/real_world/piper/lerobot/classify/classify_mixed`
 - Reference: `/dataset/robot/real_world/piper/lerobot/classify/classify_mixed_subtask`
 - Output: `/dataset/robot/real_world/piper/lerobot/classify/classify_mixed_agent_refactor`
-- Configuration: `configs/data/classify_slow_qwen_fast_router_remote.yaml`
+- Configuration: `configs/data/classify_slow_qwen_fast_router.yaml`
 - Processing: GPU 2, three workers, original Qwen3-VL-8B, annotated stages,
   highlighting and bbox attention priors. The baseline dataset was not modified.
 

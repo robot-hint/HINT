@@ -14,7 +14,11 @@ from hint.core.routing import CameraName
 
 @dataclass(frozen=True)
 class MonitorInput:
-    """Images and robot state are current. The optional window is oldest first."""
+    """Images and robot state are current. The sender samples the entire window.
+
+    Rows are oldest first, with 14 states and optionally 14 efforts. Supply
+    the latest window on every update, including rows shared with prior calls.
+    """
 
     images: dict[CameraName, Image.Image]
     robot_state: Sequence[float] | np.ndarray

@@ -1,6 +1,6 @@
 """Evaluate a manipulation-pattern-router checkpoint by episode.
 
-Run with ``python -m hint.agents.fast.router.evaluation.evaluate --config configs/pattern/eval.yaml``.
+Run with ``python -m hint.agents.fast.router.evaluation.evaluate --config configs/agent/fast/router/eval.yaml``.
 """
 
 from __future__ import annotations
@@ -37,7 +37,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--config",
         type=str,
-        default="configs/pattern/eval.yaml",
+        default="configs/agent/fast/router/eval.yaml",
         help="Path to the manipulation-pattern evaluation YAML config.",
     )
     return parser.parse_args()
@@ -181,7 +181,7 @@ def main() -> None:
     if sources:
         if not task:
             raise ValueError(
-                "joint checkpoint requires dataset.task in configs/pattern/eval.yaml"
+                "joint checkpoint requires dataset.task in configs/agent/fast/router/eval.yaml"
             )
         source_cfg = next(
             (
@@ -198,7 +198,7 @@ def main() -> None:
     dataset_root = cfg.dataset.root or source_cfg.get("root") or ckpt_dataset.get("root")
     if dataset_root is None:
         raise ValueError(
-            "dataset root is required; set dataset.root in configs/pattern/eval.yaml "
+            "dataset root is required; set dataset.root in configs/agent/fast/router/eval.yaml "
             "or use a checkpoint saved with train config."
         )
 

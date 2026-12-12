@@ -1,52 +1,68 @@
-"""Short causal history of observations from the current instruction."""
-from collections import deque
+"""A single request's deployment-sampled Piper window, oldest first."""
+from dataclasses import dataclass
 
 import numpy as np
 
 
-class StateHistory:
-    def __init__(self, seconds: float, max_samples: int):
-        if seconds <= 0 or max_samples < 2:
-            raise ValueError("History requires a positive duration and at least two samples")
-        self.seconds = seconds
-        self.samples: deque[tuple[float, np.ndarray]] = deque(maxlen=max_samples)
+@dataclass(frozen=True)
+class ProprioWindow:
+    """An owned snapshot. Never append rows or concatenate overlapping requests."""
 
-    def clear(self):
-        self.samples.clear()
+    states: np.ndarray
+    efforts: np.ndarray | None
+    fps: float
+    explicit_effort: np.ndarray | None = None
 
-    def append(self, now, state):
-        while self.samples and now - self.samples[0][0] > self.seconds:
-            self.samples.popleft()
-        self.samples.append((now, state.copy()))
+    @property
+    def effort(self):
+        """Apply the same precedence and filtering on both sides of a comparison."""
+        if self.explicit_effort is not None:
+            return self.explicit_effort
+        if self.efforts is None:
+            return None
+        recent = self.efforts[-max(1, round(.1 * self.fps)):]
+        return np.median(recent, axis=0) if recent.any() else None
+
+    @classmethod
+    def from_request(cls, window, *, elapsed, fps, use_force, explicit_effort=None):
+        if window is None:
+            return None
+        rows = np.asarray(window)
+        if rows.ndim != 2 or rows.shape[1] not in (14, 28):
+            raise ValueError("low_dim_window must have 14 state or 28 state+effort columns")
+        # No per-row timestamps on the wire. Exclude samples before this
+        # action or interruption. The sender sets the actual window length.
+        rows = rows[-(int(elapsed * fps + 1e-9) + 1):]
+        states = np.array(rows[:, :14], dtype=float, copy=True)
+        if not np.isfinite(states).all() or not states.any():
+            return None
+        efforts = None
+        if use_force and rows.shape[1] == 28:
+            values = np.asarray(rows[:, 14:], dtype=float)
+            if np.isfinite(values).all() and values.any():
+                efforts = values.copy()
+        return cls(states, efforts, fps, explicit_effort if use_force else None)
+
+    def velocity(self, seconds=.1):
+        """Use sensor spacing even if the previous request arrived late."""
+        steps = max(1, round(seconds * self.fps))
+        if len(self.states) <= steps:
+            return None
+        return (self.states[-1] - self.states[-1 - steps]) * (self.fps / steps)
 
     def describe(self):
-        if len(self.samples) < 2:
+        if len(self.states) < 2:
             return ""
-        start, first = self.samples[0]
-        end, last = self.samples[-1]
-        lines = [f"Last {end-start:.2f}s, oldest first:"]
+        span = (len(self.states) - 1) / self.fps
+        lines = [f" Last {span:.2f}s at {self.fps:g}Hz, oldest first:"]
         for side, j in (("L", 0), ("R", 7)):
-            gaps = ",".join(f"{vec[j+6]*1000:.0f}" for _, vec in self.samples)
-            delta = np.degrees(last[j:j+6] - first[j:j+6])
+            gaps = self.states[:, j+6] * 1000
+            joints = self.states[:, j:j+6]
+            delta = np.degrees(joints[-1] - joints[0])
             angles = ",".join(str(round(v)) for v in delta)
-            lines.append(f"{side} jaw mm [{gaps}], joint change deg [{angles}].")
+            # Bound prompt size even for longer deployment windows.
+            indices = np.linspace(0, len(gaps)-1, min(len(gaps), 8), dtype=int)
+            sequence = ",".join(f"{gap:.0f}" for gap in gaps[indices])
+            lines.append(f"{side} gap {gaps.min():.0f}-{gaps.max():.0f} mm, "
+                         f"{side} jaw mm [{sequence}], joint change deg [{angles}].")
         return " ".join(lines)
-
-
-def describe_window(window, *, elapsed: float, fps: float) -> str:
-    """Summarize dense Piper states within this instruction without casting votes."""
-    if window is None or elapsed * fps < 1:
-        return ""
-    rows = np.asarray(window)
-    if rows.ndim != 2 or rows.shape[1] not in (14, 28):
-        raise ValueError("low_dim_window must have 14 state or 28 state+effort columns")
-    # No per-row timestamps on the wire. Clip to the current uninterrupted span.
-    states = np.asarray(rows[-(int(elapsed * fps) + 1):, :14], dtype=float)
-    if len(states) < 2 or not np.isfinite(states).all() or not states.any():
-        return ""
-    details = []
-    for side, j in (("L", 0), ("R", 7)):
-        gaps = states[:, j+6] * 1000
-        travel = np.abs(np.diff(states[:, j:j+6], axis=0)).sum()
-        details.append(f"{side} gap {gaps.min():.0f}-{gaps.max():.0f} mm, motion {np.degrees(travel):.0f} deg")
-    return f" Last {(len(states)-1)/fps:.2f}s at {fps:g}Hz: " + ", ".join(details) + "."

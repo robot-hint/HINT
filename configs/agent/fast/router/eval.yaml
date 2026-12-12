@@ -1,5 +1,5 @@
 # Manipulation-pattern router evaluation config. Override fields here, then run:
-#   python -m pattern.evaluation.evaluate --config configs/pattern/eval.yaml
+#   python -m hint.agents.fast.router.evaluation.evaluate --config configs/agent/fast/router/eval.yaml
 
 checkpoint: outputs/manipulation_pattern_router/best.pt
 

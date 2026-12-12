@@ -1,6 +1,6 @@
 # Peg-in-hole color/shape (offline / annotation).
 
-extends: _base
+extends: [_base, ../agent/slow/qwen]
 
 output:
   root: outputs
@@ -50,11 +50,6 @@ stages:
 
 grounding:
   reset_detector: qwen
-  grounder: qwen
-  qwen:
-    max_new_tokens: 64
-    output_mode: json
-    board_pad: 6
   box_threshold: 0.22
   text_threshold: 0.18
   max_box_area_ratio: 0.5

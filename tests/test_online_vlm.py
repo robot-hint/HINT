@@ -7,13 +7,22 @@ import pytest
 import yaml
 
 from hint.agents.slow.agent import SlowAgent
-from hint.core.config_loader import load_reasoning_config
+from hint.core.config_loader import deep_merge_mappings, load_reasoning_config
 from hint.core.routing import MultiCameraFrame
 from hint.core.task_types import TaskContext
 from hint.runtime import pipeline, session_state
 from hint.tools.vlm import backend
 
-CONFIG = "configs/inference/peg_in_hole_slow_astra_fast_router_remote.yaml"
+PEG_ROUTER = "configs/inference/remote/peg_in_hole_slow_qwen_fast_router_remote.yaml"
+
+
+def load_peg_astra():
+    """Peg inference plus the shared Astra slow agent. The combined remote file is not kept."""
+    peg = load_reasoning_config(PEG_ROUTER)
+    astra = load_reasoning_config("configs/agent/slow/astra.yaml")
+    merged = deep_merge_mappings(peg, astra)
+    merged["visual_steering_interface"]["agent_output_resolution"] = [224, 224]
+    return merged
 BOX = [100, 200, 500, 600]
 
 
@@ -31,7 +40,7 @@ def test_responses_transport(monkeypatch):
         {"type": "reasoning"},
         {"type": "message", "content": [{"type": "output_text", "text": " apple "}]},
     ]}
-    model = backend.build_vlm(load_reasoning_config(CONFIG)["agents"]["slow"]["model"])
+    model = backend.build_vlm(load_peg_astra()["agents"]["slow"]["model"])
     post = Mock(return_value=Mock(status_code=200, json=Mock(return_value=response)))
     monkeypatch.setattr(model._session, "post", post)
     assert model.generate([Image.new("RGB", (4, 4))] * 2, "identify", max_new_tokens=8) == "apple"
@@ -67,7 +76,7 @@ def test_online_transport_rejects_redirects_and_errors(status):
 
 @pytest.fixture
 def episode(tmp_path, monkeypatch):
-    cfg = load_reasoning_config(CONFIG)
+    cfg = load_peg_astra()
     cfg["agents"]["slow"]["plan_grounding"] = "separate"
     cfg["stage_source"] = {"mode": "predict"}
     cfg["stage_aware"].update(free_move_grounding_delay_frames=0, progress_gate=False)
@@ -207,24 +216,28 @@ def test_model_plan_drives_policy_even_before_grounding(episode):
 def test_invalid_online_plan_does_not_use_local_defaults(steps):
     model = Mock()
     model.generate.return_value = json.dumps({"subtasks": steps})
-    cfg = load_reasoning_config(CONFIG)
+    cfg = load_peg_astra()
     cfg["agents"]["slow"]["plan_grounding"] = "separate"
     slow = SlowAgent(cfg, model=model)
     with pytest.raises(backend.OnlineVLMError, match="subtask"):
         slow.initialize(image=Image.new("RGB", (100, 50)), dino_client=None, task_context=TaskContext(GOAL))
 
 
-@pytest.mark.parametrize("group", ["inference", "data"])
-@pytest.mark.parametrize("task", ["classify", "letter", "peg_in_hole"])
-def test_astra_router_config_plans_and_grounds_first_pick(group, task):
+@pytest.mark.parametrize("path,task,predict", [
+    ("configs/inference/local/classify_slow_astra_fast_router_local.yaml", "classify", True),
+    ("configs/data/classify_slow_astra_fast_router.yaml", "classify", False),
+    ("configs/data/letter_slow_astra_fast_router.yaml", "letter", False),
+    ("configs/data/peg_in_hole_slow_astra_fast_router.yaml", "peg_in_hole", False),
+])
+def test_astra_router_config_plans_and_grounds_first_pick(path, task, predict):
     from hint.tasks.base import requires_dino
 
-    cfg = load_reasoning_config(f"configs/{group}/{task}_slow_astra_fast_router_remote.yaml")
+    cfg = load_reasoning_config(path)
     assert cfg["task"]["name"] == ("fruit_vegetable" if task == "classify" else task)
     assert cfg["agents"]["slow"]["model"]["model"] == "gpt-6-astra"
     assert cfg["agents"]["slow"]["plan_grounding"] == "first"
-    assert cfg["stage_source"]["mode"] == ("annotation" if group == "data" else "predict")
-    if group == "data":
+    assert cfg["stage_source"]["mode"] == ("predict" if predict else "annotation")
+    if not predict:
         context = cfg["dataset"]["task_context"]
         assert context["source"] == ("jsonl" if task == "peg_in_hole" else "lerobot")
         assert context["required"] and not context["fields"]
@@ -248,7 +261,7 @@ def test_astra_router_config_plans_and_grounds_first_pick(group, task):
 def test_missing_key_fails_before_sending_images(monkeypatch):
     monkeypatch.delenv("OPENAI_API_KEY", raising=False)
     with pytest.raises(ValueError, match="OPENAI_API_KEY"):
-        backend.build_vlm(load_reasoning_config(CONFIG)["agents"]["slow"]["model"])
+        backend.build_vlm(load_peg_astra()["agents"]["slow"]["model"])
 
 
 @pytest.mark.parametrize("box", [None, [400, 200, 100, 600], [0, 0, 1000, 1000]])
@@ -265,7 +278,7 @@ def test_classify_preserves_chat_api(monkeypatch):
     monkeypatch.setenv("HINT_SLOW_MODEL", "other-model")
     monkeypatch.setenv("HINT_SLOW_API_KEY", "test-key")
     monkeypatch.setenv("HINT_SLOW_BASE_URL", "https://example.invalid/v1")
-    cfg = load_reasoning_config("configs/inference/classify_slow_astra_fast_vlm_remote.yaml")
+    cfg = load_reasoning_config("configs/inference/local/classify_slow_astra_fast_vlm_local.yaml")
     settings = cfg["agents"]["slow"]["model"]
     model = backend.build_vlm(settings)
     assert isinstance(model, backend.ChatCompletionsModel)
@@ -281,7 +294,7 @@ PLACE_BOX = [600, 400, 900, 700]
 
 
 def _joint_state(mode, reply, image):
-    cfg = load_reasoning_config(CONFIG)
+    cfg = load_peg_astra()
     cfg["agents"]["slow"]["plan_grounding"] = mode
     model = Mock()
     model.generate.return_value = json.dumps(reply)

@@ -1,0 +1,14 @@
+# Use the local monitor in place of the trained stage predictor.
+extends: ../../agent/fast/vlm
+
+agents:
+  fast:
+    model:
+      model_path: /mnt/hzx/data/ckpt/base_models/Qwen3-VL-2B-Instruct
+
+stage_source:
+  predict: null
+
+stage_aware:
+  progress_gate: false
+  free_move_grounding_delay_frames: 0

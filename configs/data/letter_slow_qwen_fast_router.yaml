@@ -1,7 +1,7 @@
 # Letter spelling (offline / annotation).
 # Scene phrases and target-word knobs: configs/tasks/letter.yaml
 
-extends: _base
+extends: [_base, ../agent/slow/qwen]
 
 output:
   root: outputs
@@ -41,12 +41,8 @@ stage_aware:
 
 grounding:
   reset_detector: dino
-  grounder: qwen
   qwen:
-    max_new_tokens: 64
-    output_mode: json
     reset_multi_max_new_tokens: 512
-    board_pad: 6
   box_threshold: 0.22
   text_threshold: 0.18
   max_box_area_ratio: 0.5

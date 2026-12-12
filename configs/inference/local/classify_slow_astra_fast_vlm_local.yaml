@@ -1,6 +1,6 @@
 # Hosted slow model + local Qwen-VL-2B monitoring.
 # Supply the actual model ID and endpoint offered by your deployment.
-extends: classify_slow_qwen_fast_vlm_remote
+extends: classify_slow_qwen_fast_vlm_local
 
 agents:
   slow:

@@ -1,0 +1,11 @@
+extends: [classify_slow_qwen_fast_router_local, _vlm]
+
+stage_aware:
+  seed_transport_from_reset: true
+
+# Normalized Piper wrist coordinates at jaw opening. Set to null on other mounts.
+tracker:
+  wrist_seed:
+    box: [0.26, 0.18, 0.74, 0.80]
+    point: [0.53, 0.43]
+    area_ratio: [0.04, 0.45]

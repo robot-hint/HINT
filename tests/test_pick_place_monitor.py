@@ -11,8 +11,19 @@ from hint.core.routing import ALL_CAMERAS, MultiCameraFrame
 from hint.core.task_types import TaskState, TargetObject, PlacementCandidate
 from hint.runtime import pipeline, session_state
 
-CONFIG = "configs/inference/classify_slow_qwen_fast_vlm_remote.yaml"
+CONFIG = "configs/inference/local/classify_slow_qwen_fast_vlm_local.yaml"
 IMAGES = dict.fromkeys(ALL_CAMERAS, Image.new("RGB", (640, 480)))
+
+
+class DeployWindow:
+    """Test sender providing the last 12 samples at 30 Hz for each request."""
+
+    def __init__(self):
+        self.rows = []
+
+    def __call__(self, row):
+        self.rows = (self.rows + [row[:28]] * (3 if self.rows else 12))[-12:]
+        return self.rows
 
 
 class Model:
@@ -30,12 +41,14 @@ def state(width=0., shoulder=1., arm=0):
 
 @pytest.mark.parametrize("arm", [0, 1])
 def test_handoff_preserves_action_and_progress(arm):
+    window = DeployWindow()
     model = Model()
     monitor = VLMMonitor(load_reasoning_config(CONFIG), model=model)
 
     def step(i, width=0., shoulder=1., images=IMAGES):
         return monitor.predict(images, state(width, shoulder, arm) + [999.] * 14,
-                               instruction="pick up the apple", placing=False, now=i / 5)
+                               instruction="pick up the apple", placing=False, now=i / 5,
+                               low_dim_window=window(state(width, shoulder, arm)))
 
     assert step(0).progress == 0
     for i in range(1, 10):
@@ -52,7 +65,8 @@ def test_handoff_preserves_action_and_progress(arm):
         assert "999" not in prompt and "stage" not in prompt
     assert step(13, .07, images={"global": IMAGES["global"]}).camera == "global"
     assert not step(14, .06, .9).complete
-    assert step(15, .06, .85).complete
+    assert not step(15, .06, .85).complete
+    assert step(16, .06, .85).complete
     monitor.reset()
     assert step(15).progress == 0
 
@@ -66,10 +80,11 @@ def test_loss_and_empty_grasp_do_not_consume_target():
         assert monitor.predict(IMAGES, state(), now=i/10, **args).camera == "right_wrist"
     monitor.predict(IMAGES, state(.09), now=.5, **args)
     assert not monitor.predict(IMAGES, state(0., .5), now=.6, **args).complete
-    assert not monitor.predict(IMAGES, state(), now=monitor.start + 100, **args).complete
+    assert not monitor.predict(IMAGES, state(), now=100., **args).complete
 
 
 def test_live_pick_and_place_without_stage_config(tmp_path, monkeypatch):
+    window = DeployWindow()
     from hint.serving.monitor import monitor_fields, pattern_response
 
     config = load_reasoning_config(CONFIG)
@@ -97,7 +112,10 @@ def test_live_pick_and_place_without_stage_config(tmp_path, monkeypatch):
 
     def step(width, shoulder=1., fn=pipeline.run_pattern_update):
         clock.now += .2
-        return fn(frames=MultiCameraFrame(IMAGES), robot_state=state(width, shoulder))
+        pose = state(width, shoulder)
+        dense = window(pose)
+        extra = {"low_dim_window": dense} if fn == pipeline.run_pattern_update else {}
+        return fn(frames=MultiCameraFrame(IMAGES), robot_state=pose, **extra)
 
     try:
         first = step(0., fn=pipeline.run_stage_aware_frame_pipeline)
@@ -120,28 +138,41 @@ def test_live_pick_and_place_without_stage_config(tmp_path, monkeypatch):
         assert monitor_fields(rendered)["route_key"] == published.route_key
         assert monitor_fields(rendered)["progress"] == published.progress
         assert rendered.tracker_valid["left_wrist"] and not rendered.tracker_valid["global"]
+        assert not step(.0).needs_reasoning
+        recovery = pattern_response(step(.0))
+        assert recovery.event == "execution_failed" and recovery.needs_reasoning
+        assert recovery.instruction == first.instruction and task.progress_idx == 0
+        assert recovery.intent_version == published.intent_version
+        assert recovery.cameras == ["global"]
+        step(.0, fn=pipeline.run_reasoning_update)
+        assert not step(.0).needs_reasoning
+        step(.08)
+        assert step(.08).needs_reasoning
+        step(.08, fn=pipeline.run_reasoning_update)
+        step(.08, fn=pipeline.run_render_update)
         assert not step(.05, .9).subtask_advanced
-        for _ in range(2):
-            assert not step(.05, .9).subtask_advanced
+        assert not step(.05, .9).subtask_advanced
         place = step(.05, .9)
         assert pattern_response(place).event == "subtask_completed"
         assert pattern_response(place).intent_version != published.intent_version
         assert place.instruction == "place apple to the pink basket"
         assert task.progress_idx == 0 and place.prompt == "the pink basket"
         assert place.output_cameras == ("global",) and place.decision.progress == 0
+        assert place.needs_reasoning
         step(.05)
         step(.095)
-        for _ in range(3):
-            assert not step(.0).subtask_advanced
+        step(.095)
+        assert not step(.0).subtask_advanced
         assert step(.0).instruction == "pick up the lemon"
         assert task.progress_idx == 1 and task.placed_block_ids == [1]
         step(.08, 1.)
-        for _ in range(4):
+        step(.08, 1.)
+        for _ in range(3):
             step(.05, .9)
         step(.05)
         step(.095)
-        for _ in range(3):
-            step(0.)
+        step(.095)
+        step(0.)
         done = step(0.)
         assert task.progress_idx == 2 and done.output_cameras == () and not done.instruction
         idle = pattern_response(step(0.))
@@ -195,25 +226,80 @@ def test_old_monitor_imports():
     assert OldVLM is VLMStagePredictor
 
 
-def test_online_history_is_bounded_and_uses_previous_confirmed_decisions():
+def test_prompt_uses_current_deploy_window_and_previous_confirmed_decisions():
     cfg = load_reasoning_config(CONFIG)
-    cfg["agents"]["fast"]["history_samples"] = 3
     model = Model()
     monitor = VLMMonitor(cfg, model=model)
     args = dict(instruction="pick up the apple", placing=False)
     for i in range(4):
         prev = monitor.predict(IMAGES, state(.01 * i), now=i / 10, **args)
-    monitor.predict(IMAGES, state(.08, .8), now=.4, tracking_valid=True, **args)
+    rows = [state(.02), state(.03), state(.08, .8)]
+    monitor.predict(IMAGES, state(.08, .8), now=.4, low_dim_window=rows, tracking_valid=True, **args)
     for prompt, _ in model.questions:
         assert "L jaw mm [20,30,80]" in prompt and "joint change deg [0,-11" in prompt
         assert f"Previous view global, track valid, progress {prev.progress:.2f}" in prompt
-        assert "Elapsed 0.4s" in prompt and "typical duration 7s" in prompt
+        assert "Elapsed" not in prompt and "typical duration" not in prompt
     monitor.predict(IMAGES, state(.08), now=.5, **args)
     monitor.predict(IMAGES, state(.08), now=.6, **args)
     assert "Previous view left_wrist" in model.questions[0][0]
     monitor.predict(IMAGES, state(.05), now=.7, instruction="place apple", placing=True)
     assert "Previous view global, track unknown, progress 0.00" in model.questions[0][0]
     assert "oldest first" not in model.questions[0][0]
+
+
+def test_deploy_window_replaced_on_each_request_and_never_extended():
+    cfg = load_reasoning_config(CONFIG)
+    cfg["agents"]["fast"]["use_force"] = True
+    monitor = VLMMonitor(cfg, model=Model())
+    args = dict(instruction="pick up the apple", placing=False)
+    rows = np.array([state(.001 * i) + [-i] * 14 for i in range(12)])
+    monitor.predict(IMAGES, rows[-1, :14], now=0., low_dim_window=rows, **args)
+    assert len(monitor.previous_window.states) == 1
+    monitor.predict(IMAGES, rows[-1, :14], now=.41, low_dim_window=rows, **args)
+    previous = monitor.previous_window
+    rows[:] = 0  # A sender may reuse its buffer after returning.
+    assert previous.states.shape == (12, 14) and previous.states[-1, 6] == .011
+    assert previous.effort[2] == -10
+    # Short current windows must not be backfilled, even with a valid predecessor.
+    short = [state(.013), state(.014)]
+    monitor.predict(IMAGES, short[-1], now=.51, low_dim_window=short, **args)
+    assert np.array_equal(monitor.previous_window.states, short)
+    assert monitor.previous_window.efforts is None
+    assert monitor.previous_window.velocity() is None
+    for i in range(6, 10):
+        monitor.predict(IMAGES, state(.015), now=i / 10, **args)
+        assert monitor.previous_window is None
+        assert "oldest first" not in monitor.model.questions[0][0]
+    monitor.predict(IMAGES, short[-1], now=1., low_dim_window=short, **args)
+    monitor.reset()
+    assert monitor.previous_window is None
+
+
+def test_motion_uses_deploy_sample_spacing_regardless_of_inference_jitter():
+    monitor = VLMMonitor(load_reasoning_config(CONFIG), model=Model())
+    args = dict(instruction="pick up the apple", placing=False)
+    rows = [state(.002*i, 1. + .01*i) + [77.] * 14 for i in range(12)]
+    for now in (0., .4, .51, .792, 1.21):
+        monitor.predict(IMAGES, rows[-1][:14], now=now, low_dim_window=rows, **args)
+        snapshot = monitor.previous_window
+        assert snapshot.efforts is None
+        if now:
+            assert np.isclose(snapshot.velocity()[6], .06)
+            assert np.isclose(snapshot.velocity(.3)[1], .3)
+    # A gap discards pre-interruption rows, even if the client sends a full window.
+    monitor.predict(IMAGES, rows[-1][:14], now=2., low_dim_window=rows, **args)
+    assert len(monitor.previous_window.states) == 1
+
+
+def test_trained_router_only_pads_from_this_request():
+    from hint.agents.fast.monitor.router_monitor import RouterMonitor
+
+    router = RouterMonitor.__new__(RouterMonitor)
+    router.low_history, router.low_dim = 4, 14
+    rows = [state(.001 * i) for i in range(6)]
+    assert np.allclose(router._request_window(state(), rows), rows[-4:])
+    assert np.allclose(router._request_window(state(), rows[4:]), [rows[4]] * 3 + [rows[5]])
+    assert np.allclose(router._request_window(state(.08), None), [state(.08)] * 4)
 
 
 def test_no_flicker_from_transient_loss_or_rapid_or_stale_votes():
@@ -237,15 +323,17 @@ def test_no_flicker_from_transient_loss_or_rapid_or_stale_votes():
 
 
 def test_completion_gate_resets_when_lift_evidence_disappears():
+    window = DeployWindow()
     monitor = VLMMonitor(load_reasoning_config(CONFIG), model=Model())
     def done(t, width, shoulder):
         return monitor.predict(IMAGES, state(width, shoulder), instruction="pick up the apple",
-                               placing=False, now=t).complete
+                               placing=False, now=t, low_dim_window=window(state(width, shoulder))).complete
     assert not done(0., .08, 1.)
-    assert not done(.1, .07, .9)
-    assert not done(.2, .08, 1.)
-    for i in (3, 4, 5):
-        assert not done(i / 10, .07, .9)
+    assert not done(.1, .08, 1.)
+    assert not done(.2, .07, .9)
+    assert not done(.3, .07, .9)
+    assert not done(.4, .07, 1.)
+    assert not done(.5, .07, .9)
     assert done(.6, .07, .9)
 
 
@@ -327,14 +415,55 @@ def test_single_opening_spike_cannot_latch_an_arm_or_advance_progress():
     assert observe(47, .08, 1).camera == "right_wrist"
 
 
-PEG_CONFIG = "configs/inference/peg_in_hole_slow_qwen_fast_vlm_remote.yaml"
+def test_data_and_live_presets_share_agent_settings(tmp_path):
+    from hint.core.config_loader import PROJECT_ROOT
+
+    root = PROJECT_ROOT / "configs"
+    data = root / "data/classify_slow_qwen_fast_router.yaml"
+    fast = root / "agent/fast/vlm.yaml"
+    replay = tmp_path / "replay.yaml"
+    replay.write_text(yaml.safe_dump({"extends": [str(data), str(fast)]}))
+    offline = load_reasoning_config(replay)
+    live = load_reasoning_config(CONFIG)
+    assert offline["stage_source"]["mode"] == "annotation"
+    assert live["stage_source"]["predict"] is None
+    assert offline["grounding"]["qwen"]["output_mode"] == "json"
+    assert live["grounding"]["qwen"]["output_mode"] == "flat_array"
+    for cfg, prefix in [(offline, "/data/"), (live, "/mnt/hzx/")]:
+        assert cfg["vlm"]["model_path"].startswith(prefix)
+        assert cfg["agents"]["fast"]["model"]["model_path"].startswith(prefix)
+        assert cfg["agents"]["fast"]["mode"] == "pick_place"
+        assert cfg["vlm"]["model_path"] != cfg["agents"]["fast"]["model"]["model_path"]
+
+
+def load_peg_vlm():
+    """Insertion monitor settings. The remote VLM preset is no longer shipped."""
+    from hint.core.config_loader import deep_merge_mappings
+
+    base = load_reasoning_config("configs/inference/remote/peg_in_hole_slow_qwen_fast_router_remote.yaml")
+    base = deep_merge_mappings(base, load_reasoning_config("configs/agent/fast/vlm.yaml"))
+    return deep_merge_mappings(base, {
+        "task": {"plan_from_prompt": True},
+        "visual_steering_interface": {"agent_output_resolution": [224, 224]},
+        "stage_source": {"predict": None},
+        "stage_aware": {
+            "skip_stages": [],
+            "progress_gate": False,
+            "free_move_grounding_delay_frames": 0,
+        },
+        "agents": {"fast": {
+            "use_force": True,
+            "contact_tracking": True,
+            "min_grasp_width": 0.004,
+        }},
+    })
 
 
 @pytest.mark.parametrize("enabled", [False, True])
 def test_torque_is_optional_and_missing_input_falls_back(enabled):
     from hint.agents.fast.monitor import MonitorInput
 
-    cfg = load_reasoning_config(PEG_CONFIG)
+    cfg = load_peg_vlm()
     cfg["agents"]["fast"]["use_force"] = enabled
     model = Model()
     monitor = VLMMonitor(cfg, model=model)
@@ -351,6 +480,10 @@ def test_torque_is_optional_and_missing_input_falls_back(enabled):
                                 low_dim_window=[vector] * 12, **args))
     assert ("-2.03" in model.questions[0][0]) is enabled
     assert "-1.04" not in model.questions[0][0]
+    if enabled:
+        assert np.allclose(monitor.previous_window.effort, -2.03)
+    else:
+        assert monitor.previous_window.effort is None
     for i, window in enumerate((None, [pose] * 12, [[0.] * 28] * 12), 2):
         out = monitor.update(MonitorInput(IMAGES, pose, now=i/10, low_dim_window=window, **args))
         assert not out.complete and out.camera == "global"
@@ -359,7 +492,7 @@ def test_torque_is_optional_and_missing_input_falls_back(enabled):
 
 @pytest.mark.parametrize("arm", [0, 1])
 def test_transport_and_alignment_share_one_placement(arm):
-    monitor = VLMMonitor(load_reasoning_config(PEG_CONFIG), model=Model())
+    monitor = VLMMonitor(load_peg_vlm(), model=Model())
     def step(i, shoulder, width=.007, elbow=-5.):
         pose = state(width, shoulder, arm)
         effort = [0.] * 14
@@ -380,24 +513,47 @@ def test_transport_and_alignment_share_one_placement(arm):
     assert wrist.stage_id is None and wrist.progress_scope == "subtask"
     for i in range(22, 25):
         assert step(i, 1.25, width=.075).camera == wrist.camera
-    for i in range(25, 27):
-        assert not step(i, 1.25, width=.003).complete
-    assert step(27, 1.25, width=.003).complete
+    assert not step(25, 1.25, width=.003).complete
+    assert step(26, 1.25, width=.003).complete
 
 
-def test_placement_without_torque_waits_for_sustained_slowdown():
-    cfg = load_reasoning_config(PEG_CONFIG)
+def test_placement_without_torque_needs_fine_motion_after_lowering():
+    window = DeployWindow()
+    cfg = load_peg_vlm()
     cfg["agents"]["fast"]["use_force"] = False
     monitor = VLMMonitor(cfg, model=Model())
-    def step(i):
+    def step(i, adjust):
         pose = state(.051, 1.1 if i < 8 else 1. if i < 16 else 1.25)
+        if adjust:
+            pose[2] = max(0, i - 19) * .003
         return monitor.predict(IMAGES, pose, placing=True, instruction="place block to slot",
-                               low_dim=pose + [-1.04] * 14, now=i/10)
-    for i in range(23):
+                               low_dim=pose + [-1.04] * 14, now=i/10, low_dim_window=window(pose))
+    for i in range(60):
+        assert step(i, False).camera == "global"
+    monitor.reset()
+    for i in range(25):
+        assert step(i, True).camera == "global"
+    assert step(25, True).camera == "left_wrist"
+
+
+def test_confident_insertion_view_waits_for_lateral_adjustment_during_pause():
+    window = DeployWindow()
+    class Wrist(Model):
+        def score_choices(self, frames, questions):
+            return [.01, .98, .01], [0.] * 9 + [1.]
+
+    monitor = VLMMonitor(load_peg_vlm(), model=Wrist())
+
+    def step(i, yaw=0.):
+        pose = state(.025, 1. if i < 2 else 1.25)
+        pose[0] = yaw
+        return monitor.predict(IMAGES, pose, now=i/10, placing=True, instruction="place peg",
+                               low_dim_window=window(pose))
+
+    for i in range(30):
         assert step(i).camera == "global"
-    assert step(23).camera == "global"
-    assert step(24).camera == "global"
-    assert step(25).camera == "left_wrist"
+    assert step(30, .003).camera == "global"
+    assert step(31, .006).camera == "left_wrist"
 
 
 def test_peg_reference_merges_transport_and_dexterity():
@@ -413,38 +569,75 @@ def test_peg_reference_merges_transport_and_dexterity():
 
 
 def test_spelling_next_letter_can_start_with_jaw_still_open():
-    cfg = load_reasoning_config("configs/inference/letter_slow_qwen_fast_vlm_remote.yaml")
+    window = DeployWindow()
+    cfg = load_reasoning_config("configs/inference/local/letter_slow_astra_fast_vlm_local.yaml")
     model = Model()
     monitor = VLMMonitor(cfg, model=model)
     def step(i, width, shoulder):
         return monitor.predict(IMAGES, state(width, shoulder), now=i/10,
-                               instruction="place p to the target placement area", placing=True)
+                               instruction="place p to the target placement area", placing=True,
+                               low_dim_window=window(state(width, shoulder)))
     for i in range(40):
         assert not step(i, .032, 1. + i/40).complete
     assert "board" in model.questions[-1][0] and "basket" not in model.questions[-1][0]
     for i in range(40, 48):
         assert not step(i, .065, 2.1 - (i-40)/10).complete
     assert not step(48, .065, 1.45).complete
-    assert step(49, .065, 1.48).complete
+    for i in range(49, 69):
+        assert not step(i, .065, 1.45).complete
+    assert not step(69, .065, 1.48).complete
+    assert step(70, .065, 1.52).complete
+
+
+def test_spelling_pause_mid_retreat_does_not_finish_placement():
+    cfg = load_reasoning_config("configs/inference/local/letter_slow_astra_fast_vlm_local.yaml")
+    monitor = VLMMonitor(cfg, model=Model())
+    def step(i, width, shoulder):
+        return monitor.predict(IMAGES, state(width, shoulder), now=i / 5,
+                               instruction="place the letter", placing=True)
+    step(0, .032, 2.2)
+    step(1, .07, 2.2)
+    step(2, .07, 2.2)
+    for i in range(3, 40):
+        assert not step(i, .002, 1.65).complete
+    assert not step(40, .002, .65).complete
+    assert step(41, .002, .65).complete
+
+
+def test_early_alignment_can_request_wrist_before_any_duration_threshold():
+    window = DeployWindow()
+    monitor = VLMMonitor(load_peg_vlm(), model=Model())
+    def step(i):
+        pose = state(.025, 1. if i < 2 else 1.25)
+        effort = [0.] * 14
+        effort[2], effort[6] = (-5. if i < 7 else -4.), -1.
+        return monitor.predict(IMAGES, pose, now=i / 10, placing=True,
+                               instruction="place peg", low_dim=pose + effort, low_dim_window=window(pose + effort))
+    for i in range(8):
+        assert step(i).camera == "global"
+    aligned = step(8)
+    assert aligned.camera == "left_wrist" and not aligned.complete
 
 
 def test_peg_config_filters_noise_and_detects_a_narrow_loaded_grasp():
-    from hint.agents.fast.monitor.contact import read_effort
-    cfg = load_reasoning_config(PEG_CONFIG)
+    window = DeployWindow()
+    from hint.agents.fast.monitor.history import ProprioWindow
+    cfg = load_peg_vlm()
     cfg["agents"]["fast"]["use_force"] = True
     monitor = VLMMonitor(cfg, model=Model())
     pose = state(.007)
     effort = [-1.04] * 14
     rows = [pose + effort, pose + [99.] * 14, pose + effort]
-    assert np.allclose(read_effort(rows, None, elapsed=.2, fps=30), effort)
+    snapshot = ProprioWindow.from_request(rows, elapsed=.2, fps=30, use_force=True)
+    assert np.allclose(snapshot.effort, effort)
     def step(i, width):
         return monitor.predict(IMAGES, state(width), instruction="pick up the peg",
-                               placing=False, now=i/10, low_dim_window=rows)
+                               placing=False, now=i/10, low_dim_window=window(state(width) + effort))
     for i in range(2):
         assert not step(i, .065).complete
-    for i in range(2, 6):
+    for i in range(2, 4):
         assert not step(i, .007).complete
-    assert step(6, .007).complete
+    assert step(4, .007).complete
     monitor.reset()
     for i in range(10):
         assert not step(i, .08 if i < 2 else .001).complete
@@ -456,7 +649,7 @@ def test_deployment_window_selects_insertion_wrist_without_advancing(tmp_path, m
     from hint.core.contracts import Event
 
     model = Model()
-    cfg = load_reasoning_config(PEG_CONFIG)
+    cfg = load_peg_vlm()
     cfg["tracker"]["backend"] = "bbox_mask"
     cfg["agents"]["fast"]["use_force"] = True
     cfg.pop("stages")
@@ -507,7 +700,7 @@ def test_deployment_window_selects_insertion_wrist_without_advancing(tmp_path, m
 
 
 def test_thin_peg_release_spike_cannot_complete_insertion():
-    monitor = VLMMonitor(load_reasoning_config(PEG_CONFIG), model=Model())
+    monitor = VLMMonitor(load_peg_vlm(), model=Model())
     for i in range(40):
         width = .06 if i == 25 else .007
         out = monitor.predict(IMAGES, state(width, i/50), placing=True,
@@ -516,16 +709,118 @@ def test_thin_peg_release_spike_cannot_complete_insertion():
 
 
 def test_replay_metrics_distinguish_transport_from_dexterity():
+    import json
     from scripts.eval_vlm_router import summarize
     rows = []
     for i, expected in enumerate(("global", "global", "right_wrist", "right_wrist")):
         rows.append(dict(episode=1, frame=i, gt_stage=6 if i < 2 else 5, gt_camera=expected,
                          action=1, gt_action=1, generic=False, gt_progress=.5, ms=60,
                          raw="global", pattern=expected, monitor="global" if i<3 else "right_wrist",
-                         raw_progress=.5, monitor_progress=.5))
+                         raw_progress=.5, monitor_progress=np.float64(.5)))
     stats = summarize(rows, 30)
+    assert json.loads(json.dumps(stats))["monitor"]["progress_regressions"] == 0
     assert stats["transport_frames"] == stats["dexterity_frames"] == 2
     assert stats["monitor"]["transport_camera_accuracy"] == 1
     assert stats["monitor"]["dexterity_camera_accuracy"] == .5
     assert stats["monitor"]["wrist_precision"] == 1
     assert stats["monitor"]["wrist_recall"] == .5
+
+
+@pytest.mark.parametrize("hz", [5, 10])
+def test_boundary_uses_motion_even_when_visual_estimate_is_wrong(hz):
+    window = DeployWindow()
+    class Score(Model):
+        def score_choices(self, frames, questions):
+            self.questions = questions
+            return [1., 0., 0.], [1.] + [0.] * 9
+
+    model = Score()
+    monitor = VLMMonitor(load_reasoning_config(CONFIG), model=model)
+
+    def pick(i, width, angle=1.):
+        return monitor.predict(IMAGES, state(width, angle), instruction="pick up fruit",
+                               now=i / hz, placing=False, low_dim_window=window(state(width, angle)))
+    assert pick(0, .08).camera == "global"
+    assert pick(1, .08).camera == "left_wrist"
+    assert not pick(2, .07, .9).complete
+    assert not pick(3, .07, .85).complete
+    assert pick(4, .07, .8).complete
+    assert all("typical duration" not in q and "Elapsed" not in q for q, _ in model.questions)
+
+
+def test_stall_and_bad_state_cannot_advance_despite_high_visual_score():
+    class Score(Model):
+        def score_choices(self, frames, questions):
+            return [1., 0., 0.], [0.] * 9 + [1.]
+
+    monitor = VLMMonitor(load_reasoning_config(CONFIG), model=Score())
+    for i in range(101):
+        pose = state() if i < 90 else [np.nan] * 14
+        out = monitor.predict(IMAGES, pose, now=i/5, placing=False, instruction="pick up fruit")
+        assert not out.complete and out.progress == 0.
+        assert out.camera == "global"
+
+
+def test_reopen_between_monitor_updates_requires_sustained_dense_evidence():
+    def place(samples):
+        monitor = VLMMonitor(load_reasoning_config(CONFIG), model=Model())
+        def update(i, width, window=None):
+            return monitor.predict(IMAGES, state(width), now=i/5, placing=True,
+                                   instruction="place fruit", low_dim_window=window)
+        update(0, .05)
+        update(1, .05)
+        window = [state(.09)] * samples + [state(.0)] * 2
+        assert not update(2, .0, window).complete
+        return update(3, .0).complete
+    assert not place(1)
+    assert place(4)
+
+
+def test_jaw_moving_alone_cannot_count_as_an_unloaded_grasp():
+    window = DeployWindow()
+    monitor = VLMMonitor(load_reasoning_config(CONFIG), model=Model())
+    for i in range(30):
+        pose = state(.08 if i < 3 else .05)
+        out = monitor.predict(IMAGES, pose, now=i/10, placing=False, instruction="pick up fruit",
+                              low_dim_window=window(pose))
+        assert not out.complete
+
+
+def test_empty_grasp_requests_recovery_once_and_can_retry():
+    window = DeployWindow()
+    from hint.core.contracts import Event
+    monitor = VLMMonitor(load_reasoning_config(CONFIG), model=Model())
+    def step(i, width, shoulder=1.):
+        return monitor.predict(IMAGES, state(width, shoulder), now=i/10,
+                               instruction="pick up fruit", placing=False,
+                               low_dim_window=window(state(width, shoulder)))
+    step(0, .08)
+    step(1, .08)
+    assert step(2, .0).event == Event.CONTINUE
+    failed = step(3, .0)
+    assert failed.event == Event.EXECUTION_FAILED and failed.camera == "global"
+    assert not failed.complete and failed.progress == 0.
+    assert step(4, .0).event == Event.CONTINUE
+    step(5, .08)
+    step(6, .08)
+    step(7, .06, .9)
+    assert not step(8, .06, .9).complete
+    assert step(9, .06, .8).complete
+
+
+def test_boundary_metrics_distinguish_same_camera_action_from_view():
+    from scripts.eval_vlm_router import boundary_metrics
+    # The switch back to global coincides with an action change.
+    rows = [dict(episode=1, frame=i*3, gt_action=a, action=b, gt_camera=c, monitor=d)
+            for i, (a,b,c,d) in enumerate([
+                (0,0,"global","global"), (0,0,"left_wrist","global"),
+                (0,0,"left_wrist","left_wrist"), (1,1,"global","global"),
+                (2,1,"global","global"), (2,2,"global","global"),
+                (2,3,"global","global")])]
+    stats = boundary_metrics(rows, 30)
+    assert stats["action"]["matched"] == stats["action"]["predicted"] == 2
+    assert stats["action"]["mae_ms"] == 50
+    assert stats["view"]["matched"] == stats["view"]["reference"] == 1
+    assert stats["view"]["signed_delay_ms"] == 100
+    rows[2]["monitor"] = "right_wrist"
+    assert boundary_metrics(rows, 30)["view"]["missed"] == 1

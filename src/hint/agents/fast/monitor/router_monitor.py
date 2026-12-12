@@ -3,15 +3,9 @@
 Loads a trained manipulation-pattern checkpoint and predicts a
 per-frame ``stage_id`` (1-6) from the live multi-camera + proprioception stream.
 
-Online inference uses only the current frame from each camera while retaining a
-12-step rolling history for state and effort. History indices are clipped at the
-start of an episode exactly like the training ``StageWindowDataset``. Output
-stabilization is handled downstream by ``ManipulationPatternRouter``.
-
-``/step`` arrives at the (sparse) policy cycle, so a rolling window built here
-would be far coarser than the 30 FPS window used in training. Callers that
-buffer proprioception at control rate can pass ``low_dim_window`` to
-``predict``; it replaces the internal buffer for that frame.
+The sender supplies state and effort sampled at the training rate. Windows
+are left-padded like the training StageWindowDataset. Stage stabilization is
+handled downstream by ManipulationPatternRouter.
 """
 
 from __future__ import annotations
@@ -89,8 +83,7 @@ class RouterMonitor(StagePredictor):
                 f"expects num_times={model_num_times}"
             )
         # For legacy four-frame checkpoints, single-frame mode fills all visual
-        # slots with the current image. Low-dimensional inputs always retain their
-        # real rolling history and are intentionally independent of this flag.
+        # slots with the current image. The sensor window is independent of this flag.
         self.single_frame = bool(single_frame)
         # Offsets are <= 0; we must keep enough frames to reach the furthest back.
         self._frame_window = max(self.low_history, 1 - min(self.image_offsets))
@@ -114,7 +107,6 @@ class RouterMonitor(StagePredictor):
         self._frame_buffers: dict[CameraName, deque] = {
             camera: deque(maxlen=self._frame_window) for camera in ALL_CAMERAS
         }
-        self._low_buffer: deque = deque(maxlen=self.low_history)
         self._warned_low_dim = False
 
         _logger.info(
@@ -128,7 +120,6 @@ class RouterMonitor(StagePredictor):
     def reset(self) -> None:
         for buffer in self._frame_buffers.values():
             buffer.clear()
-        self._low_buffer.clear()
 
     def _preprocess(self, image: Image.Image) -> torch.Tensor:
         rgb = np.asarray(image.convert("RGB"), dtype=np.uint8).copy()
@@ -175,15 +166,20 @@ class RouterMonitor(StagePredictor):
         # [1, T, cam, 3, H, W]
         return torch.stack(frames, dim=0).unsqueeze(0).to(self.device)
 
-    def _buffer_low_dim(self) -> np.ndarray:
-        """Window from the internal rolling buffer, left-clipped like training."""
-        buffer = list(self._low_buffer)
-        n = len(buffer)
-        window = []
-        for i in range(self.low_history):
-            idx = min(max(n - self.low_history + i, 0), n - 1)
-            window.append(buffer[idx])
-        return np.stack(window, axis=0)  # [low_history, low_dim]
+    def _request_window(self, low_dim_vec, low_dim_window) -> np.ndarray:
+        """Never mix sparse requests into the deployment's dense sensor window."""
+        if low_dim_window is None:
+            window = self._fit_low_dim(low_dim_vec)[None, :]
+        else:
+            window = np.asarray(low_dim_window, dtype=np.float32)
+            if window.ndim != 2 or len(window) == 0:
+                raise ValueError("Expected a nonempty low_dim_window")
+            window = window[-self.low_history:]
+            if window.shape[1] != self.low_dim:
+                window = np.stack([self._fit_low_dim(row) for row in window])
+        if len(window) < self.low_history:
+            window = np.pad(window, ((self.low_history - len(window), 0), (0, 0)), mode="edge")
+        return window
 
     def _low_dim_tensor(self, window: np.ndarray) -> torch.Tensor:
         low = (window - self.low_mean) / self.low_std
@@ -204,8 +200,8 @@ class RouterMonitor(StagePredictor):
 
         ``low_dim_window`` is a ``[low_history, low_dim]`` proprioception window
         (past → current) sampled at the training FPS by the sender; when given it
-        is used as-is and ``low_dim_vec`` is ignored. Without it the predictor
-        falls back to its own buffer, which only advances once per call.
+        takes precedence over ``low_dim_vec``. Without a window, the
+        predictor repeats only the current observation.
 
         ``stage_id`` is 1-based to match the config / registry; the raw model
         output is fed straight into the downstream StageStabilizer for
@@ -216,21 +212,7 @@ class RouterMonitor(StagePredictor):
         """
         del stage_id
         self._push_images(images)
-        if low_dim_window is not None:
-            window = np.asarray(low_dim_window, dtype=np.float32)
-            if window.ndim != 2 or len(window) == 0:
-                raise ValueError("Expected a nonempty low_dim_window")
-            if window.shape[1] != self.low_dim:
-                window = np.stack([self._fit_low_dim(row) for row in window])
-            window = window[-self.low_history:]
-            if len(window) < self.low_history:
-                window = np.pad(window, ((self.low_history - len(window), 0), (0, 0)), mode="edge")
-            # Keep the buffer usable if a later frame arrives without a window.
-            self._low_buffer.clear()
-            self._low_buffer.extend(window.copy())
-        else:
-            self._low_buffer.append(self._fit_low_dim(low_dim_vec))
-            window = self._buffer_low_dim()
+        window = self._request_window(low_dim_vec, low_dim_window)
         low_tensor = self._low_dim_tensor(window)
         image_tensor = self._build_images()
         with PROFILER.section("stage/model", cuda=True):

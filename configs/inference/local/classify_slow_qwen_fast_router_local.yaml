@@ -44,15 +44,7 @@ stage_source:
     single_frame: true
 
 grounding:
-  dino:
-    checkpoint: /mnt/hzx/data/ckpt/base_models/groundingdino_swint_ogc.pth
   reset_detector: dino
-  grounder: qwen
-  qwen:
-    max_new_tokens: 16
-    output_mode: flat_array
-    reset_multi_max_new_tokens: 192
-    board_pad: 6
   box_threshold: 0.15
   text_threshold: 0.12
   max_box_area_ratio: 0.5
@@ -76,6 +68,3 @@ deploy:
 
 render:
   debug_overlay: true
-
-vlm:
-  model_path: /mnt/hzx/data/ckpt/base_models/Qwen3-VL-8B-Instruct

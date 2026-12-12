@@ -52,7 +52,7 @@ semantic_grounding_keys={
 },
 ```
 
-The values on the right must match `dataset.semantic_grounding_columns` in the HINT data YAML (for example, `configs/data/classify_slow_qwen_fast_router_remote.yaml`). Update this mapping if you export under different names.
+The values on the right must match `dataset.semantic_grounding_columns` in the HINT data YAML (for example, `configs/data/classify_slow_qwen_fast_router.yaml`). Update this mapping if you export under different names.
 
 Field names and representations depend on your data conversion pipeline. For your own datasets, adjust the field mappings and data transforms in [PiperDataConfig](../policy/pi/src/openpi/training/config.py) and [piper_policy.py](../policy/pi/src/openpi/policies/piper_policy.py) to match your converted data.
 

@@ -11,6 +11,7 @@ import argparse
 import json
 import re
 import sys
+from itertools import groupby
 from pathlib import Path
 
 import av
@@ -67,8 +68,13 @@ def parse_args() -> argparse.Namespace:
     if args.stride < 1:
         parser.error("--stride must be positive")
     if not args.config:
-        filename = f"{TASK_CONFIG[args.task]}_slow_qwen_fast_vlm_remote.yaml"
-        args.config = str(ROOT / "configs/inference" / filename)
+        filename = {
+            "sorting": "classify_slow_qwen_fast_vlm_local.yaml",
+            "spelling": "letter_slow_astra_fast_vlm_local.yaml",
+        }.get(args.task)
+        if filename is None:
+            parser.error("peg-in-hole has no inference VLM preset; pass --config")
+        args.config = str(ROOT / "configs/inference/local" / filename)
     if not args.out:
         stem = "pick_place" if args.task == "sorting" else args.task
         args.out = str(ROOT / "outputs" / f"{stem}_eval.json")
@@ -131,6 +137,50 @@ def switch_metrics(rows, key, fps):
     }
 
 
+def boundary_metrics(rows, fps, tolerance_s=.5):
+    """Score route changes that can trigger grounding, without a live tracker.
+
+    A new action and its initial view are one request. Count view-only changes
+    separately. The initial reset and the final idle route have no next target.
+    """
+    def edges(episode, action, camera, last_action):
+        for a, b in zip(episode, episode[1:]):
+            if b[action] > last_action:
+                continue
+            if b[action] != a[action]:
+                kind = "action"
+            elif b[camera] != a[camera]:
+                kind = "view"
+            else:
+                continue
+            yield (kind, b[action], b[camera]), b["frame"]
+
+    counts = {kind: {"predicted": 0, "reference": 0, "errors": []} for kind in ("action", "view")}
+    for _, group in groupby(rows, key=lambda r: r["episode"]):
+        episode = list(group)
+        last = episode[-1]["gt_action"]
+        expected = list(edges(episode, "gt_action", "gt_camera", last))
+        for (kind, _, _), _frame in expected:
+            counts[kind]["reference"] += 1
+        for key, frame in edges(episode, "action", "monitor", last):
+            stats = counts[key[0]]
+            stats["predicted"] += 1
+            match = min((item for item in expected if item[0] == key),
+                        key=lambda item: abs(item[1] - frame), default=None)
+            if match and abs(match[1] - frame) <= fps * tolerance_s:
+                expected.remove(match)
+                stats["errors"].append(1000 * (frame - match[1]) / fps)
+    for stats in counts.values():
+        errors = stats.pop("errors")
+        hits = len(errors)
+        stats.update(matched=hits, unmatched=stats["predicted"] - hits, missed=stats["reference"] - hits,
+                     precision=hits / stats["predicted"] if stats["predicted"] else None,
+                     recall=hits / stats["reference"] if stats["reference"] else None,
+                     mae_ms=float(np.mean(np.abs(errors))) if errors else None,
+                     signed_delay_ms=float(np.mean(errors)) if errors else None)
+    return {"tolerance_ms": tolerance_s * 1000, **counts}
+
+
 def summarize(rows, fps):
     latency = [r["ms"] for r in rows[1:]]
     wrist = [r for r in rows if r["gt_camera"] != "global"]
@@ -138,6 +188,7 @@ def summarize(rows, fps):
         "frames": len(rows), "wrist_frames": len(wrist),
         "generic_frames": sum(r["generic"] for r in rows),
         "action_accuracy": np.mean([r["action"] == r["gt_action"] for r in rows]),
+        "route_boundaries": boundary_metrics(rows, fps),
         "first_ms": rows[0]["ms"],
         "latency_ms": dict(zip(["p50", "p90", "p95", "p99"], np.percentile(latency, [50, 90, 95, 99]))),
         "hz": 1000 / np.mean(latency),
@@ -160,7 +211,7 @@ def summarize(rows, fps):
         if key != "pattern":
             stats[key]["progress_regressions"] = sum(
                 a["episode"] == b["episode"] and a["action"] == b["action"]
-                and b[f"{key}_progress"] < a[f"{key}_progress"]
+                and bool(b[f"{key}_progress"] < a[f"{key}_progress"])
                 for a, b in zip(rows, rows[1:])
             )
             for label, parity in [("progress_mae", None), ("pick_mae", 0), ("place_mae", 1)]:
@@ -271,7 +322,7 @@ def main():
                     raw=max(out.camera_scores, key=out.camera_scores.get), raw_progress=out.visual_progress,
                     monitor="global" if out.complete else out.camera,
                     monitor_progress=0. if out.complete else out.progress,
-                    completed=bool(out.complete), ms=1000 * monitor.last_latency_s,
+                    completed=bool(out.complete), event=out.event, ms=1000 * monitor.last_latency_s,
                 ))
         counts[episode] = {"predicted": cursor, "reference": refs[-1][0] + 1}
         print(f"observed {cursor} completions, reference {refs[-1][0]+1}", flush=True)

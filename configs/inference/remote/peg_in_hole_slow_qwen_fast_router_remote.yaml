@@ -4,7 +4,7 @@
 #   true  → use free-text /reset prompt when it names color+shape
 #   false → always use the peg_in_hole defaults below
 
-extends: _base
+extends: [../_base, ../../agent/slow/qwen]
 
 output:
   root: /home/rvilab/Projects/reasonvla/ReasoningAgent/outputs
@@ -66,12 +66,8 @@ grounding:
     config_path: GroundingDINO/groundingdino/config/GroundingDINO_SwinT_OGC.py
     result_dir: /home/rvilab/Projects/reasonvla/ReasoningAgent/outputs/dino_detect
   reset_detector: qwen
-  grounder: qwen
   qwen:
     max_new_tokens: 64
-    output_mode: flat_array
-    reset_multi_max_new_tokens: 192
-    board_pad: 6
   box_threshold: 0.22
   text_threshold: 0.18
   max_box_area_ratio: 0.5

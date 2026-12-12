@@ -1,4 +1,4 @@
-# Shared defaults for offline dataset preparation. Task files set ``extends: _base``.
+# Shared defaults for offline dataset preparation.
 
 stages:
   column: stage_id_gt
@@ -42,6 +42,9 @@ cameras:
   right_wrist: images.right_wrist
 
 grounding:
+  qwen:
+    max_new_tokens: 64
+    output_mode: json
   dino:
     checkpoint: /data/checkpoints/base_models/groundingdino_swint_ogc.pth
 
@@ -56,9 +59,3 @@ render:
   alpha: 0.32
   outline_color: [255, 255, 255]
   outline_width: 3
-
-vlm:
-  model_path: /data/checkpoints/base_models/Qwen3-VL-8B-Instruct
-  model_class: auto
-  generate_prompt: false
-  max_new_tokens: 48

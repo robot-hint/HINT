@@ -40,7 +40,7 @@ stages for offline export. No new model is loaded simply by importing a package.
 ### Sorting with Qwen3-VL-2B
 
 ```bash
-REASONING_AGENT_CONFIG=configs/inference/classify_slow_qwen_fast_vlm_remote.yaml \
+REASONING_AGENT_CONFIG=configs/inference/local/classify_slow_qwen_fast_vlm_local.yaml \
 python -m hint.serving.api_server
 ```
 
@@ -61,15 +61,22 @@ One scores the available camera IDs, the other scores progress digits 0 through 
   fingers. The coordinates in `tracker.wrist_seed` assume the Piper mounts.
   Set that key to `null` for uncalibrated mounts. A mask outside the configured
   area range triggers slower semantic grounding.
-- Progress combines Qwen's expected digit (35%) and elapsed motion time
-  relative to `pick_seconds` or `place_seconds` (65%). Pauses longer than a
-  second stop the timer. Gripper observations provide additional lower bounds.
-  Camera changes preserve monotonic progress and target identity.
-- Jaw contraction with lift or a sustained partial closure ends the pick.
-  The next instruction, e.g. `place apple to the pink basket`, starts at zero
-  and tracks the destination globally. Reopening followed by closing empty
-  advances the object cursor. These cues depend on the robot's grasp and
-  release convention. They do not verify physical success independently.
+- Progress is a display estimate. Joint motion within a sensor window
+  enables the median of the last three visual scores to advance progress.
+  Confirmed opening, alignment and release bound the estimate. No expected
+  action duration appears in the prompt or the decision rules. Progress
+  has no threshold for camera switches or completion.
+- Confirmed opening followed by contraction, a nonempty jaw gap and lift
+  or measured load can end the pick. Without torque feedback, a settled
+  partial closure after arm motion also counts. A confirmed empty close
+  emits `execution_failed` once, clears the attempt and requests grounding
+  for the same instruction. The plan cursor stays on the current object.
+- The next instruction, e.g. `place apple to the pink basket`, starts at zero.
+  Reopening followed by closing empty advances the object cursor. A dense
+  window can confirm a brief reopening between monitor updates when the
+  signal spans the debounce interval. Subsequent closure still requires
+  distinct monitor observations. These cues depend on the robot's grasp
+  and release convention. They cannot verify physical success independently.
 
 ### Monitor interface and Piper deployment
 
@@ -138,37 +145,53 @@ needs at least two observations spanning 75 ms. Opening and wrist candidates
 accumulate together. A single jaw spike cannot latch the arm or impose the
 opening progress floor. A contrary observation clears the candidate. A missing
 active image forces an available view immediately.
-Completion also needs prior progress of 0.55 or four consecutive positive
-observations. This gate never delays a camera change.
+Completion needs consecutive physical evidence using the same debounce.
+With `use_gripper` enabled, missing or invalid state cannot cause visual-only
+completion. Explicitly disabling `use_gripper` selects visual completion.
+A confirmed handoff or action change invalidates the previous track.
+The existing `needs_reasoning` check requests acquisition for the active
+target and can independently request recovery on a lost track.
 
-With `use_force: false`, Qwen sees only the state columns. The dense window supplies jaw ranges and
-angular travel since the latest action boundary or gap, clipped using the
-configured sampling rate. HINT also retains at most eight observed states
-over 0.8 s. It supplies jaw sequences, joint changes, previous confirmed view,
-tracking status, progress and motion time. A gap over 0.5 s clears pending
-votes and short histories and excludes that gap from active time. An action
-change or reset clears the action history. A camera switch preserves it.
+Piper owns the sensor history. Set `lowdim_provider.history_len` and
+`lowdim_provider.fps` on the deployment client. It sends the latest window
+on each update. The VLM monitor compares the current window with one
+snapshot from the previous inference to confirm jaw opening and detect
+changes in load. It then replaces the snapshot. Overlapping windows are
+never concatenated. With `use_force: false`, the snapshot contains only state.
+
+Velocity comes from the current window at `agents.fast.window_fps`. At 30 Hz
+the 100 ms motion check needs 4 rows and the 300 ms alignment check needs 10.
+The history prompt shows up to eight jaw samples per arm from this window,
+joint changes, the previous confirmed view, tracking status and progress.
+Without a usable window the monitor clears the previous snapshot. The
+current jaw width can still propose a wrist, but pick completion and
+alignment checks requiring velocity cannot be confirmed.
+
+A reset, an action change or a request gap over `max_gap_sec` (default 0.5 s)
+clears the snapshot and pending votes. The monitor estimates how many
+rows belong to the new interval using monotonic elapsed time and sensor
+frequency. Only the latest row is used on the first update. Switching
+cameras preserves the snapshot and action milestones.
 
 ### Contact tracking and spelling
 
-Choose a task-specific configuration in `configs/inference/`. All three use
+Choose a task-specific configuration in `configs/inference/local/`. All three tasks use
 the same `MonitorInput`, one active pick or placement and a single Qwen2B
 forward pass per update. They require no stage labels at runtime.
 
 | File | Behavior |
 | --- | --- |
-| `classify_slow_qwen_fast_vlm_remote.yaml` | Track the basket globally throughout placement. |
-| `letter_slow_qwen_fast_vlm_remote.yaml` | With `wait_for_retreat`, keep the placement active through withdrawal from the board. An open jaw can start the next pick after the arm retreats and reaches again. |
-| `peg_in_hole_slow_qwen_fast_vlm_remote.yaml` | With `contact_tracking`, carry the block or peg in global view. Switch to the carrying wrist for slot alignment or insertion after lowering and slowing. |
+| `classify_slow_qwen_fast_vlm_local.yaml` | Track the basket globally throughout placement. |
+| `letter_slow_astra_fast_vlm_local.yaml` | With `wait_for_retreat`, keep the placement active through withdrawal from the board. An open jaw can start the next pick after the arm retreats and reaches again. |
 
 For insertion, `transport_contact` and `dexterous_contact` are two parts of
 the **same** placement in the reference data. The VLM monitor preserves
 `instruction`, `intent_version` and progress across the switch. The wrist
 tracks the placement target. The between-fingers box used for a pick is
 disabled during placement. Release must be followed by re-closing the jaw.
-The peg configuration accepts a 4 mm minimum grip to accommodate thin pegs.
-The time priors are 12 s per pick and 7 s per placement. These settings
-depend on the Piper mounting, grasp motion and task layout.
+The insertion replay uses `contact_tracking: true` and a 4 mm minimum
+grip to accommodate thin pegs. The shoulder angles for insertion and
+withdrawal from the spelling board depend on the Piper mounting and layout.
 
 Set `agents.fast.use_force` to enable effort feedback. This is independent
 of `contact_tracking`. The deployed Piper adapter exposes two groups of six
@@ -183,25 +206,28 @@ prompt and the decision rules.
 
 The history prompt includes both arms' torque values. A stable jaw under
 load can support grasp confirmation. During placement the monitor checks
-lowering and slowdown over at least 250 ms. A sustained slowdown, Qwen's
-preference for the carrying wrist, or a drop in elbow load while holding
-the object can propose a handoff. The usual camera debounce still applies.
+lowering and slowdown over 300 ms. A sustained slowdown with fine
+adjustments, a strong wrist preference during a lateral correction, or a
+drop in elbow load while holding the object can propose a handoff. The motion-only rule
+requires measurable joint or jaw movement during the slowdown. A frozen pose
+alone cannot qualify. The usual camera debounce still applies.
 A frozen global track can also propose the carrying wrist. When no torque
 is available, motion and image evidence remain available.
 
 ### Replaying the three validation splits
 
 ```bash
-for task in sorting spelling peg_in_hole; do
+for task in sorting spelling; do
   python scripts/eval_vlm_router.py --task "$task" --stride 3 \
     --out "outputs/${task}_10hz.json"
 done
 for flag in --use-force --no-use-force; do
-  python scripts/eval_vlm_router.py --task peg_in_hole --stride 3 "$flag" \
+  python scripts/eval_vlm_router.py --task peg_in_hole --config "$PEG_VLM_CONFIG" --stride 3 "$flag" \
     --out "outputs/peg_${flag}_10hz.json"
 done
 ```
 
+Set `PEG_VLM_CONFIG` to a pick/place VLM configuration for insertion.
 The replay reads the dataset paths and validation IDs from the joint
 checkpoint's `config.json` and `split.json`. Use `--config` to override
 the task default, for example to run the original sorting configuration
@@ -216,7 +242,46 @@ contact selects the corresponding wrist. These labels measure agreement
 with the recorded routing convention. The trained checkpoint comparison
 uses its raw camera predictions before optional deployment rendering skips.
 
-#### Validation results at 10 Hz
+#### Evaluating slow reasoning triggers
+
+The replay reports `route_boundaries.action` when a new action requires a
+target, including changes that stay on the global camera. A simultaneous
+camera change counts once. `route_boundaries.view` covers camera changes
+within an action. Each match requires the same episode, action index,
+destination camera and event type within 500 ms. An early or late event
+outside the window counts as both an unmatched prediction and a missed
+reference. Timing errors describe matched events. Reset and final idle
+have no next action boundary. These metrics estimate grounding demand
+from route changes. Live tracker retries require separate deployment tests.
+
+#### Feedback-driven replay at 10 Hz
+
+We compared the previous monitor with the feedback-driven version on the
+same 28 recordings (12,832 scored frames). Each episode matched its action
+count, totaling 168 actions. The first action in each episode starts at
+reset, leaving 140 changes to a new action. The same recordings informed
+the Piper thresholds. These results measure replay behavior on those episodes.
+
+| Task | Camera accuracy before → after | Action matches within 500 ms | View matches within 500 ms | Progress MAE before → after |
+| --- | ---: | ---: | ---: | ---: |
+| Sorting | 96.90% → 96.90% | 49 / 49 | 25 / 27 | 0.089 → 0.152 |
+| Spelling | 96.47% → 96.53% | 35 / 46 | 23 / 27 | 0.157 → 0.173 |
+| Insertion with torque | 91.30% → 91.30% | 38 / 45 | 39 / 60 | 0.114 → 0.166 |
+
+Both runs matched 122 of 140 action changes and 87 of 114 view changes
+within 500 ms. At 200 ms the action count improved from 94 to 95 and the
+view count stayed at 67. Mean absolute timing error on matched action
+changes fell from 154 to 148 ms. Progress MAE against a linear ramp rose
+from 0.121 to 0.165. Insertion handoff timing remains the largest gap.
+
+A separate stress test held proprioception fixed for 20 s at one quarter
+of each of 167 intervals with recorded end transitions. A stub always
+selected global and assigned all probability to completion. No action
+or view change occurred during a hold. After resumption one spelling
+action change and its subsequent view switch shifted by one 10 Hz sample.
+This test isolates sensor handling from Qwen and live tracker behavior.
+
+#### Historical validation with duration priors at 10 Hz
 
 These are causal replays of the validation episodes in `joint_three_tasks`.
 The weights stayed frozen. The recordings informed the prompts, timing priors
@@ -280,11 +345,11 @@ for camera comparison. Its per-stage progress has a different meaning.
 `raw` measures model scores before temporal filtering and gripper rules.
 `visual` omits state from the questions, `gripper` adds the gripper description
 and `state` also includes joint positions and aperture. The default `history`
-adds recent motion, tracker status and elapsed time. All variants retain
+adds recent motion, tracker status and the previous progress estimate. All variants retain
 the same state-based plan scheduling. Timings cover resizing, Qwen and decision
 logic, excluding the first call, tracker, grounding, transport and policy.
 
-On the local RTX PRO 6000, the history prompt replay at 10 Hz covered 2,870
+The historical replay with duration priors on an RTX PRO 6000 at 10 Hz covered 2,870
 frames from episodes 2, 4, 18, 23 and 36. Missing plan entries required
 generic instructions on 673 frames. The same recordings informed the Piper
 thresholds, so use fresh episodes to measure generalization. No weights were
@@ -321,7 +386,7 @@ occlusion, segmentation quality or grasp success.
 For Astra with the router, set `OPENAI_API_KEY` in the process environment. Optionally set
 `OPENAI_BASE_URL` to an API prefix such as `https://api.openai.com/v1`.
 The classify, letter and peg-in-hole router presets in both directories
-inherit the following settings from [`configs/_astra.yaml`](../configs/_astra.yaml).
+inherit the following settings from [`configs/agent/slow/astra.yaml`](../configs/agent/slow/astra.yaml).
 
 ```yaml
 agents:
@@ -339,11 +404,11 @@ agents:
 ```
 
 ```bash
-REASONING_AGENT_CONFIG=configs/inference/peg_in_hole_slow_astra_fast_router_remote.yaml \
+REASONING_AGENT_CONFIG=configs/inference/local/classify_slow_astra_fast_router_local.yaml \
 python -m hint.serving.api_server
 
 python -m hint.dataset_export.preprocessing.prepare_dataset \
-  --config configs/data/peg_in_hole_slow_astra_fast_router_remote.yaml \
+  --config configs/data/peg_in_hole_slow_astra_fast_router.yaml \
   --src-root "$DATASET" --dst-root "$OUTPUT" --state-column state \
   --global-render-mode block_mask --gpu-ids 0 --num-workers 1 --limit 2
 ```
@@ -353,7 +418,7 @@ Responses requests use JPEG, high detail and `store: false`. To change deploymen
 set `model` or `model_env`, `base_url` or `base_url_env`, and `api_key_env`.
 For a Chat Completions endpoint use `api: chat_completions`. The existing
 `backend: chat_completions` form and the environment variables in
-`configs/inference/classify_slow_astra_fast_vlm_remote.yaml` remain supported.
+`configs/inference/local/classify_slow_astra_fast_vlm_local.yaml` remain supported.
 `minimum_completion_tokens` reserves a budget for reasoning when a prompt
 asks for a short label. Use `extra_body` for provider-specific settings.
 
@@ -370,7 +435,7 @@ selected by the fast agent's events in all three modes.
 | `first` (Astra router presets) | First pick | Reuse the box when valid |
 | `all` | Visible stationary picks and destinations | Reuse a valid box until a new decision supersedes it |
 
-Use `configs/inference/peg_in_hole_slow_astra_fast_router_remote.yaml` to try
+Use `configs/inference/local/classify_slow_astra_fast_router_local.yaml` to try
 `first`. In both joint modes, `POST /reset` returns `status` and an ordered
 `subtasks` array. Each item has `instruction`, `object_to_pick`, `destination`
 and optional `pick_box` and `destination_box` fields in global image coordinates
@@ -446,7 +511,7 @@ remote reasoning request. Action-policy processes stay separate from HINT.
 Python entry points now use the `hint` namespace:
 
 ```bash
-python -m hint.agents.fast.router.train --config configs/pattern/train_fruit.yaml
+python -m hint.agents.fast.router.train --config configs/agent/fast/router/train_fruit.yaml
 python -m hint.dataset_export.preprocessing.prepare_dataset --help
 python -m hint.serving.api_server
 ```
@@ -471,7 +536,7 @@ Full dataset comparison:
 python -m hint.dataset_export.preprocessing.prepare_dataset \
   --src-root /dataset/robot/real_world/piper/lerobot/classify/classify_mixed \
   --dst-root /dataset/robot/real_world/piper/lerobot/classify/classify_mixed_agent_refactor \
-  --config configs/data/classify_slow_qwen_fast_router_remote.yaml \
+  --config configs/data/classify_slow_qwen_fast_router.yaml \
   --gpu-ids 2 --num-workers 3 --state-column state --global-render-mode block_mask
 
 python scripts/compare_processed_datasets.py \

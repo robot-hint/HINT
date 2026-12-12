@@ -5,7 +5,7 @@ training-aligned 12x28 proprio window. It does not load SAM2 or Qwen.
 
     python -m scripts.eval_pattern_monitor \
         --dataset-root /mnt/hzx/data/lerobot/Zzming/piper_classify/classify_v3 \
-        --config configs/inference/classify_slow_qwen_fast_router_local.yaml \
+        --config configs/inference/local/classify_slow_qwen_fast_router_local.yaml \
         --sweep
 """
 
@@ -45,7 +45,7 @@ def parse_args() -> argparse.Namespace:
     )
     parser.add_argument(
         "--config",
-        default=str(ROOT / "configs/inference/classify_slow_qwen_fast_router_local.yaml"),
+        default=str(ROOT / "configs/inference/local/classify_slow_qwen_fast_router_local.yaml"),
     )
     parser.add_argument("--pattern-hz", type=float, default=15.0)
     parser.add_argument("--confirm-frames", type=int, default=3)
