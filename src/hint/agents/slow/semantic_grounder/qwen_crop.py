@@ -20,6 +20,7 @@ from typing import Any
 
 from PIL import Image, ImageDraw, ImageOps
 
+from hint.tools.vlm.backend import OnlineVLMError
 from hint.tools.vlm.prompt import BBoxXYXY, run_vlm_prompt
 
 _logger = logging.getLogger(__name__)
@@ -99,6 +100,8 @@ def ground_labeled_instances(
             output="text",
             max_new_tokens=max_new_tokens,
         ).raw_text
+    except OnlineVLMError:
+        raise
     except Exception:
         _logger.exception("labeled multi-instance Qwen grounding failed")
         return {}
@@ -192,6 +195,8 @@ def ground_and_classify_instances(
                 output="text",
                 max_new_tokens=classification_max_new_tokens,
             ).text
+        except OnlineVLMError:
+            raise
         except Exception:
             _logger.exception("Qwen instance classification failed box=%s", box)
             continue
@@ -277,6 +282,8 @@ def ground_and_jointly_classify_instances(
             output="text",
             max_new_tokens=classification_max_new_tokens,
         ).raw_text
+    except OnlineVLMError:
+        raise
     except Exception:
         _logger.exception("joint Qwen instance classification failed")
         return {}
@@ -384,6 +391,8 @@ def ground_instances(
             output="boxes",
             max_new_tokens=max_new_tokens,
         )
+    except OnlineVLMError:
+        raise
     except Exception:
         _logger.exception("multi-instance Qwen grounding failed")
         return []

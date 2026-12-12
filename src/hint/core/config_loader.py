@@ -11,7 +11,7 @@ import yaml
 
 
 PROJECT_ROOT = Path(__file__).resolve().parents[3]
-DEFAULT_CONFIG_PATH = PROJECT_ROOT / "configs" / "data" / "reasoning_agent_letter.yaml"
+DEFAULT_CONFIG_PATH = PROJECT_ROOT / "configs" / "data" / "letter_slow_qwen_fast_router_remote.yaml"
 
 
 def deep_merge_mappings(
@@ -42,7 +42,7 @@ def load_yaml_file(
     *,
     _stack: tuple[Path, ...] = (),
 ) -> dict[str, Any]:
-    """Read a YAML mapping, resolving ``extends`` relative to the file."""
+    """Merge one or more relative parents from left to right, then the child."""
     path = Path(path)
     resolved = path.resolve()
     if resolved in _stack:
@@ -53,11 +53,11 @@ def load_yaml_file(
     extends = config.pop("extends", None)
     if not extends:
         return config
-    parent = load_yaml_file(
-        _resolve_extends_path(path, str(extends)),
-        _stack=(*_stack, resolved),
-    )
-    return deep_merge_mappings(parent, config)
+    merged = {}
+    for name in extends if isinstance(extends, list) else [extends]:
+        parent = load_yaml_file(_resolve_extends_path(path, name), _stack=(*_stack, resolved))
+        merged = deep_merge_mappings(merged, parent)
+    return deep_merge_mappings(merged, config)
 
 
 def load_reasoning_config(path: str | Path | None = None) -> dict[str, Any]:

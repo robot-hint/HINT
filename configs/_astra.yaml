@@ -1,0 +1,13 @@
+# Shared slow agent for the Responses API. Supply OPENAI_API_KEY at runtime.
+agents:
+  slow:
+    plan_grounding: first
+    plan_max_new_tokens: 2048
+    max_new_tokens: 512
+    model:
+      backend: online_vlm
+      api: responses
+      model: gpt-6-astra
+      reasoning_effort: low
+      minimum_completion_tokens: 512
+      timeout: 25

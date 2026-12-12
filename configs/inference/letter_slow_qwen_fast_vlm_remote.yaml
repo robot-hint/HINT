@@ -1,0 +1,28 @@
+# Spelling uses a board. After release the arm retreats, sometimes still open.
+extends: letter_slow_qwen_fast_router_remote
+
+stage_source:
+  predict: null
+stage_aware:
+  progress_gate: false
+  free_move_grounding_delay_frames: 0
+
+agents:
+  fast:
+    backend: vlm
+    mode: pick_place
+    prompt: history
+    use_force: false
+    wait_for_retreat: true
+    pick_seconds: 7.0
+    place_seconds: 6.0
+    model:
+      backend: local
+      model_path: /data/checkpoints/base_models/Qwen3-VL-2B-Instruct
+      model_class: auto
+
+grounding:
+  ground_every_step: false
+tracker:
+  backend: sam2_memory
+  memory_frames: 24

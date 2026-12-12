@@ -54,3 +54,8 @@ def skipped_stages(config: dict[str, Any]) -> set[str]:
         str(stage).strip()
         for stage in config.get("stage_aware", {}).get("skip_stages", [])
     }
+
+
+def joint_intent_enabled(config: dict) -> bool:
+    slow = config.get("agents", {}).get("slow", {})
+    return slow.get("model", {}).get("backend") == "online_vlm"

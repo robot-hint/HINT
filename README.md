@@ -109,8 +109,9 @@ Details live in the docs — do not edit the examples in place.
 | π₀.₅                 | `policy/pi` configs  | [π₀.₅ training and serving](docs/pi_policy.md)                        |
 
 
-Dataset files inherit `configs/data/_base.yaml`; online files inherit
-`configs/inference/_base.yaml`. Task YAML is selected by `task.name`.
+Data and inference presets follow `<task>_slow_<astra|qwen>_fast_<router|vlm>_<local|remote>.yaml`.
+The last component selects checkpoint paths for the deployment host.
+Task YAML is selected by `task.name`.
 Reference configs per task are listed in
 [data_and_inference.md](docs/data_and_inference.md#reference-configs).
 
@@ -130,7 +131,7 @@ to check highlighting before a full export:
 
 ```bash
 python -m hint.dataset_export.preprocessing.prepare_dataset \
-  --config configs/data/reasoning_agent_letter.yaml \
+  --config configs/data/letter_slow_qwen_fast_router_remote.yaml \
   --src-root /path/to/annotated_dataset \
   --dst-root /path/to/rendered_dataset \
   --gpu-ids 0 --num-workers 1 --limit 1
@@ -172,7 +173,7 @@ If you change either port, update `--hint-url` and any replay `--server`.
 
 ```bash
 CUDA_VISIBLE_DEVICES=0 \
-REASONING_AGENT_CONFIG=configs/inference/reasoning_agent_letter_predict.yaml \
+REASONING_AGENT_CONFIG=configs/inference/letter_slow_qwen_fast_router_remote.yaml \
 python -m hint.serving.api_server
 ```
 

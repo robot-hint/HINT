@@ -9,6 +9,11 @@ from hint.core.routing import StageClassifierOutput, StageDecision
 from hint.core.task_types import TaskContext, TaskState
 
 
+class ReasoningRequest(str, Enum):
+    PLAN_AND_GROUND = "plan_and_ground"
+    GROUND = "ground"
+
+
 class Event(str, Enum):
     CONTINUE = "continue"
     INITIALIZE = "initialize"
@@ -16,6 +21,13 @@ class Event(str, Enum):
     EXECUTION_FAILED = "execution_failed"
     GROUNDING_LOST = "grounding_lost"
     VIEW_CHANGED = "view_changed"
+
+    @property
+    def reasoning_request(self) -> ReasoningRequest:
+        """Which slow operation to request when the active route needs a box."""
+        if self in (Event.INITIALIZE, Event.SUBTASK_COMPLETED):
+            return ReasoningRequest.PLAN_AND_GROUND
+        return ReasoningRequest.GROUND
 
 
 @dataclass(frozen=True)

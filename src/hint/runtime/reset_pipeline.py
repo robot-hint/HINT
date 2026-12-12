@@ -55,7 +55,7 @@ def run_reset_pipeline(
     robot_state: Any,
     letter_padding: int = DEFAULT_LETTER_PADDING,
     task_context: TaskContext | None = None,
-) -> None:
+) -> TaskState:
     del robot_state
 
     clear_task_state()
@@ -73,3 +73,4 @@ def run_reset_pipeline(
     set_task_state(task_state)
     _save_reset_pick_and_place_visualization(image, task_state, session_out)
     _log_target_status(task_state)
+    return task_state

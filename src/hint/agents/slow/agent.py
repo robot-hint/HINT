@@ -5,6 +5,8 @@ from typing import Any
 from dataclasses import asdict
 import json
 
+from hint.agents.slow.online_vlm_joint import OnlineVLMJoint
+from hint.core.runtime_options import joint_intent_enabled
 from hint.core.contracts import Event, IntentProposal
 from hint.tools.vlm.backend import get_vlm_backend, use_vlm_backend
 
@@ -16,11 +18,14 @@ class SlowAgent:
         self.reset()
 
     def reset(self) -> None:
+        self.joint = OnlineVLMJoint(self.config, self.model) if joint_intent_enabled(self.config) else None
         self._phrases: dict[tuple, str] = {}
 
     def initialize(self, *, image, dino_client, recognition_padding: int = 4, task_context=None):
-        from hint.tasks import get_task_handler
         self.reset()
+        if self.joint:
+            return self.joint.plan(image, task_context)
+        from hint.tasks import get_task_handler
         model = self.model or get_vlm_backend(self.config)
         with use_vlm_backend(model):
             return get_task_handler(config=self.config).build_initial_state(
@@ -30,6 +35,8 @@ class SlowAgent:
 
     def target_phrase(self, *, decision, images, task_state, task_instruction=None,
                       event: Event = Event.CONTINUE) -> str:
+        if self.joint:
+            return self.joint.prepare(task_state, decision, event)
         from hint.agents.slow.task_manager.manager import resolve_target_phrase
         # Rule-only defaults retain the existing output without loading a model.
         generate = self.config.get("vlm", {}).get("generate_prompt", False)

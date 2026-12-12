@@ -30,6 +30,8 @@ htmlcov/
 # Local tests; keep the agent regression tests available to version control
 tests/*
 !tests/test_agent_contracts.py
+!tests/test_online_vlm.py
+!tests/test_pick_place_monitor.py
 !tests/test_package_layout.py
 !tests/test_frame_flow_context.py
 

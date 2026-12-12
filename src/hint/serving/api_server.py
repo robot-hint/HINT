@@ -10,6 +10,7 @@ from __future__ import annotations
 import base64
 import json
 import logging
+import math
 import os
 import time
 from io import BytesIO
@@ -29,7 +30,6 @@ from hint.tools.profiling import PROFILER
 from hint.core.task_types import TaskContext
 from hint.runtime.frame_pipeline import run_frame_pipeline
 from hint.runtime.pipeline import (
-    PatternUpdate,
     StageAwareStepResult,
     reset_stage_aware_runtime,
     run_pattern_update,
@@ -39,15 +39,16 @@ from hint.runtime.pipeline import (
 )
 from hint.core.routing import MultiCameraFrame
 from hint.core.config_loader import load_reasoning_config
-from hint.core.runtime_options import injects_attention
-from hint.tools.vlm.backend import is_model_ready, initialize_vlm_backend
+from hint.core.runtime_options import injects_attention, joint_intent_enabled
+from hint.tools.vlm.backend import OnlineVLMError, is_model_ready, initialize_vlm_backend
 from hint.runtime.background import RUNTIME_LOCK
+from hint.serving.monitor import MonitorStatus, PatternResponse, monitor_fields, pattern_response as _pattern_response
 from hint.interface.attention import (
     normalize_model_input_resolution,
     resize_policy_image,
     resolve_output_resolution,
 )
-from hint.tasks.base import plan_from_prompt_enabled
+from hint.tasks.base import plan_from_prompt_enabled, requires_dino
 from hint.tasks import get_task_handler
 
 router = APIRouter()
@@ -80,7 +81,7 @@ class SemanticGroundingResponse(BaseModel):
     temporal_age: int = 0
 
 
-class StepResponse(BaseModel):
+class StepResponse(MonitorStatus):
     rendered_image: str = Field(
         ...,
         description="Base64 encoded image bytes, resized to visual_steering_interface.agent_output_resolution.",
@@ -92,27 +93,9 @@ class StepResponse(BaseModel):
             "Always resized to visual_steering_interface.agent_output_resolution before encode."
         ),
     )
-    stage: str | None = None
-    prompt: str | None = None
-    instruction: str | None = Field(
-        default=None,
-        description=(
-            "Active subtask sentence, same text training writes to task_index: "
-            "'pick up the apple' in free_move and pre_contact, "
-            "'place apple to the pink basket' in dexterous_contact and transport_contact."
-        ),
-    )
-    pass_instruction_to_policy: bool = Field(
-        default=True,
-        description=(
-            "When true, the policy should use instruction as its prompt. "
-            "When false, subtask scheduling still runs but the policy keeps the episode prompt."
-        ),
-    )
+    subtask: str | None = None
     tracker_valid: dict[str, bool] | None = None
     frame_id: int | None = None
-    episode_id: str | None = None
-    intent_version: int | None = None
     semantic_grounding: dict[str, SemanticGroundingResponse | None] | None = None
     semantic_intent_injection: str | None = Field(
         default=None,
@@ -124,42 +107,31 @@ class StepResponse(BaseModel):
     )
 
 
-class PatternResponse(BaseModel):
-    stage: str | None = None
-    stage_id: int | None = None
-    stage_changed: bool = False
-    progress: float | None = None
-    cameras: list[str] = Field(default_factory=list)
-    needs_reasoning: bool = False
-    epoch: int = 0
-    instruction: str | None = None
-    prompt: str | None = None
-    pass_instruction_to_policy: bool = True
-
-
-class ReasonResponse(BaseModel):
+class ReasonResponse(MonitorStatus):
     status: str = Field(default="ok")
-    epoch: int = 0
-    needs_reasoning: bool = False
-    stage: str | None = None
 
 
-class RenderResponse(BaseModel):
+class RenderResponse(MonitorStatus):
     rendered_image: str
     rendered_images: dict[str, str]
-    stage: str | None = None
-    prompt: str | None = None
-    instruction: str | None = None
-    pass_instruction_to_policy: bool = True
-    epoch: int = 0
-    needs_reasoning: bool = False
     semantic_grounding: dict[str, SemanticGroundingResponse | None] | None = None
     semantic_intent_injection: str | None = None
     timing_ms: dict[str, float] | None = None
 
 
+class PlannedTransfer(BaseModel):
+    instruction: str
+    object_to_pick: str
+    destination: str
+    pick_box: list[float] | None = None
+    destination_box: list[float] | None = None
+
+
 class ResetResponse(BaseModel):
     status: str = Field(default="ok")
+    subtasks: list[PlannedTransfer] | None = Field(
+        default=None, description="Joint plan with optional global xyxy boxes normalized to 0–1000."
+    )
 
 
 class HealthResponse(BaseModel):
@@ -189,8 +161,11 @@ def _parse_robot_state(robot_state: str) -> list[float]:
         raise HTTPException(status_code=400, detail="robot_state must contain exactly 14 floats")
 
     try:
-        return [float(value) for value in payload]
-    except (TypeError, ValueError) as exc:
+        values = [float(value) for value in payload]
+        if not all(map(math.isfinite, values)):
+            raise ValueError("nonfinite state")
+        return values
+    except (TypeError, ValueError, OverflowError) as exc:
         raise HTTPException(status_code=400, detail=f"robot_state must contain numeric values: {exc}") from exc
 
 
@@ -239,7 +214,19 @@ def _parse_low_dim_window(raw: str | None) -> list[list[float]] | None:
     """
     if raw is None or not raw.strip():
         return None
-    return json.loads(raw)
+    try:
+        rows = json.loads(raw)
+        if not isinstance(rows, list) or not rows or not isinstance(rows[0], list):
+            raise ValueError
+        width = len(rows[0])
+        if width not in (14, 28) or any(not isinstance(row, list) or len(row) != width for row in rows):
+            raise ValueError
+        values = [[float(x) for x in row] for row in rows]
+        if not all(math.isfinite(x) for row in values for x in row):
+            raise ValueError
+        return values
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise HTTPException(status_code=400, detail="low_dim_window must be a finite [T,14] or [T,28] array") from exc
 
 
 def _parse_stage_payload(stage: str | None, stage_output: str | None) -> str | dict | None:
@@ -360,8 +347,10 @@ def step_route(
         "left_wrist": left_wrist_image,
         "right_wrist": right_wrist_image,
     }
+    if image is not None and not any(named_images.values()) and joint_intent_enabled(load_reasoning_config()):
+        named_images["global"] = image
     if any(file is not None for file in named_images.values()):
-        if global_image is None:
+        if named_images["global"] is None:
             raise HTTPException(status_code=400, detail="global_image is required for multi-camera /step")
         decoded_images = {
             camera: _load_image(file)
@@ -407,14 +396,10 @@ def step_route(
         return StepResponse(
             rendered_image=global_b64,
             rendered_images=rendered_images,
-            stage=result.decision.confirmed_stage,
-            prompt=result.prompt,
-            instruction=result.instruction or None,
-            pass_instruction_to_policy=bool(result.metadata.get("pass_instruction_to_policy", True)),
+            **monitor_fields(result),
+            subtask=result.metadata.get("subtask"),
             tracker_valid=result.tracker_valid,
             frame_id=frame_id,
-            episode_id=result.metadata.get("episode_id"),
-            intent_version=result.metadata.get("intent_version"),
             semantic_grounding=result.semantic_grounding,
             semantic_intent_injection=result.metadata.get("semantic_intent_injection"),
         )
@@ -452,29 +437,6 @@ def _camera_frame(
     )
 
 
-def _pattern_response(result: PatternUpdate | StageAwareStepResult) -> PatternResponse:
-    if isinstance(result, StageAwareStepResult):
-        return PatternResponse(
-            stage=result.decision.confirmed_stage,
-            stage_id=result.decision.stage_id,
-            cameras=list(result.decision.route.cameras),
-            instruction=result.instruction or None,
-            prompt=result.prompt or None,
-        )
-    return PatternResponse(
-        stage=result.decision.confirmed_stage,
-        stage_id=result.decision.stage_id,
-        stage_changed=result.decision.stage_changed,
-        progress=result.decision.progress,
-        cameras=[str(camera) for camera in result.output_cameras],
-        needs_reasoning=result.needs_reasoning,
-        epoch=result.epoch,
-        instruction=result.instruction or None,
-        prompt=result.prompt or None,
-        pass_instruction_to_policy=bool(result.metadata.get("pass_instruction_to_policy", True)),
-    )
-
-
 def _encode_rendered(result: StageAwareStepResult) -> RenderResponse:
     output_resolution = normalize_model_input_resolution(
         result.metadata.get("output_resolution") or result.metadata.get("model_input_resolution")
@@ -488,12 +450,7 @@ def _encode_rendered(result: StageAwareStepResult) -> RenderResponse:
     return RenderResponse(
         rendered_image=global_b64,
         rendered_images=rendered_images,
-        stage=result.decision.confirmed_stage,
-        prompt=result.prompt,
-        instruction=result.instruction or None,
-        pass_instruction_to_policy=bool(result.metadata.get("pass_instruction_to_policy", True)),
-        epoch=int(result.metadata.get("epoch") or 0),
-        needs_reasoning=bool(result.metadata.get("needs_reasoning", False)),
+        **monitor_fields(result),
         semantic_grounding=result.semantic_grounding,
         semantic_intent_injection=result.metadata.get("semantic_intent_injection"),
     )
@@ -521,7 +478,7 @@ def pattern_route(
             low_dim_window=_parse_low_dim_window(low_dim_window),
             task_instruction=_resolve_episode_prompt(prompt, task_instruction),
         )
-    return _pattern_response(result)
+        return _pattern_response(result)
 
 
 @router.post("/reason", response_model=ReasonResponse)
@@ -538,11 +495,7 @@ def reason_route(
             pattern = run_reasoning_update(frames=frames, robot_state=parsed_robot_state)
         except RuntimeError as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
-    return ReasonResponse(
-        epoch=pattern.epoch,
-        needs_reasoning=pattern.needs_reasoning,
-        stage=pattern.decision.confirmed_stage,
-    )
+        return ReasonResponse(**monitor_fields(pattern))
 
 
 @router.post("/render", response_model=RenderResponse)
@@ -599,15 +552,16 @@ def _log_policy_frame(result: StageAwareStepResult) -> None:
         f"{camera}:{'ok' if result.tracker_valid.get(camera) else 'lost'}"
         for camera in decision.route.cameras
     ) or "none"
+    scope = f"stage={decision.confirmed_stage} (id={decision.stage_id})" if decision.stage_id else "subtask"
     print(
-        f"[policy] stage={decision.confirmed_stage} (id={decision.stage_id}) "
+        f"[policy] {scope} "
         f"progress={progress} | prompt={result.prompt!r} | instruction={result.instruction!r} "
         f"| tracks={routed}",
         flush=True,
     )
 
 
-@router.post("/reset", response_model=ResetResponse)
+@router.post("/reset", response_model=ResetResponse, response_model_exclude_none=True)
 def reset_route(
     image: UploadFile = File(...),
     robot_state: str = Form(...),
@@ -619,34 +573,37 @@ def reset_route(
     parsed_robot_state = _parse_robot_state(robot_state)
     episode_prompt = _resolve_episode_prompt(prompt, task_instruction)
     config = load_reasoning_config()
-    # Structured task_context JSON is always accepted. Free-text prompts are
-    # folded in when plan_from_prompt is enabled; incomplete prompts fall back
-    # to task.<name> YAML plan fields via the shared episode-context resolver.
-    task_name = str((config.get("task") or {}).get("name") or "").strip() or None
-    use_prompt = plan_from_prompt_enabled(config, task_name=task_name)
-    parsed_context = _parse_task_context(
-        task_context,
-        episode_prompt if use_prompt else None,
-    )
-    handler = get_task_handler(task_name, config)
-    resolve_task_context = getattr(handler, "resolve_task_context", None)
-    if resolve_task_context is not None:
-        resolved_context = resolve_task_context(
-            config=config,
-            task_context=parsed_context,
-            episode_prompt=episode_prompt,
-        )
+    if joint_intent_enabled(config):
+        resolved_context = _parse_task_context(task_context, episode_prompt)
+        if resolved_context is None:
+            raise HTTPException(status_code=400, detail="Online planning requires an episode instruction")
     else:
-        resolved_context = parsed_context
+        task_name = config["task"]["name"]
+        use_prompt = plan_from_prompt_enabled(config, task_name=task_name)
+        resolved_context = _parse_task_context(task_context, episode_prompt if use_prompt else None)
+        resolver = getattr(get_task_handler(task_name, config), "resolve_task_context", None)
+        if resolver:
+            resolved_context = resolver(
+                config=config, task_context=resolved_context, episode_prompt=episode_prompt,
+            )
     with RUNTIME_LOCK:
         reset_stage_aware_runtime()
-        run_reset_pipeline(
-            decoded_image,
-            parsed_robot_state,
-            task_context=resolved_context,
-        )
+        try:
+            state = run_reset_pipeline(decoded_image, parsed_robot_state, task_context=resolved_context)
+        except OnlineVLMError as exc:
+            raise HTTPException(status_code=502, detail=str(exc)) from exc
         if _bg_tracker is not None:
             _bg_tracker.reset()
+        if joint_intent_enabled(config) and (seeds := state.metadata.get("global_seeds")):
+            return ResetResponse(subtasks=[
+                PlannedTransfer(
+                    instruction=instruction, object_to_pick=state.target_labels[i],
+                    destination=state.target_placements[i],
+                    pick_box=(seeds[i]["object_to_pick"] or {}).get("box"),
+                    destination_box=(seeds[i]["destination"] or {}).get("box"),
+                )
+                for i, instruction in enumerate(state.metadata["model_subtasks"])
+            ])
     return ResetResponse()
 
 
@@ -667,12 +624,14 @@ def profiling_stats_route() -> dict:
 
 @router.get("/health", response_model=HealthResponse)
 def health_route() -> HealthResponse:
+    config = load_reasoning_config()
     dino_healthy = False
-    try:
-        DinoClient().health_check()
-        dino_healthy = True
-    except Exception:
-        dino_healthy = False
+    if requires_dino(config):
+        try:
+            DinoClient(config).health_check()
+            dino_healthy = True
+        except Exception:
+            pass
 
     return HealthResponse(
         status="ok",
@@ -711,6 +670,15 @@ def create_app(*, preload_models: bool = True) -> FastAPI:
     )
     if preload_models:
         initialize_vlm_backend(config)
+        fast = config.get("agents", {}).get("fast", {})
+        if fast.get("backend") == "vlm" and fast.get("mode") == "pick_place":
+            from hint.agents.fast.monitor.vlm_monitor import VLMMonitor
+            from hint.core.routing import ALL_CAMERAS
+            # Warm the cached model before the first control cycle.
+            VLMMonitor(config).predict(
+                dict.fromkeys(ALL_CAMERAS, Image.new("RGB", (640, 480))),
+                [0.] * 14, instruction="pick up the object", placing=False,
+            )
 
     app = FastAPI(title="ReasoningAgent", version="0.1.0")
     app.include_router(router)

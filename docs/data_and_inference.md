@@ -7,17 +7,30 @@ from the repository root after [installation](../SETUP.md).
 
 ## Reference configs
 
-| Task | Offline config | Online config |
-| --- | --- | --- |
-| Fruit/vegetable sorting | [reasoning_agent_classify.yaml](../configs/data/reasoning_agent_classify.yaml) | [reasoning_agent_classify_predict.yaml](../configs/inference/reasoning_agent_classify_predict.yaml) |
-| Letter spelling | [reasoning_agent_letter.yaml](../configs/data/reasoning_agent_letter.yaml) | [reasoning_agent_letter_predict.yaml](../configs/inference/reasoning_agent_letter_predict.yaml) |
-| Peg insertion | [reasoning_agent_peg_in_hole.yaml](../configs/data/reasoning_agent_peg_in_hole.yaml) | [reasoning_agent_peg_in_hole_predict.yaml](../configs/inference/reasoning_agent_peg_in_hole_predict.yaml) |
+Task presets follow `<task>_slow_<astra|qwen>_fast_<router|vlm>_<local|remote>.yaml`.
+The suffix selects the host's checkpoint paths. `local` uses the Piper
+workstation under `/mnt/hzx/`. `remote` uses server paths under `/data/`.
+In offline presets the router reads recorded stages. During inference the
+router predicts stages and the VLM monitor selects cameras and tracks actions.
 
-These YAML files are examples to copy and override, not configs to run as-is.
-Each directory has its own `_base.yaml`. `extends: _base` inherits that file;
-nested maps merge, lists replace. Set absolute paths for dataset roots and
-model weights; the example paths are machine-specific. YAML values do not
-expand environment variables such as `$HOME`.
+| Task | Offline router | Online router | Online VLM monitor |
+| --- | --- | --- | --- |
+| `classify` | [Qwen remote](../configs/data/classify_slow_qwen_fast_router_remote.yaml) · [Astra remote](../configs/data/classify_slow_astra_fast_router_remote.yaml) | [Qwen remote](../configs/inference/classify_slow_qwen_fast_router_remote.yaml) · [Qwen local](../configs/inference/classify_slow_qwen_fast_router_local.yaml) · [Astra remote](../configs/inference/classify_slow_astra_fast_router_remote.yaml) | [Qwen remote](../configs/inference/classify_slow_qwen_fast_vlm_remote.yaml) · [Astra remote](../configs/inference/classify_slow_astra_fast_vlm_remote.yaml) |
+| `letter` | [Qwen remote](../configs/data/letter_slow_qwen_fast_router_remote.yaml) · [Astra remote](../configs/data/letter_slow_astra_fast_router_remote.yaml) | [Qwen remote](../configs/inference/letter_slow_qwen_fast_router_remote.yaml) · [Qwen local](../configs/inference/letter_slow_qwen_fast_router_local.yaml) · [Astra remote](../configs/inference/letter_slow_astra_fast_router_remote.yaml) | [Qwen remote](../configs/inference/letter_slow_qwen_fast_vlm_remote.yaml) |
+| `peg_in_hole` | [Qwen remote](../configs/data/peg_in_hole_slow_qwen_fast_router_remote.yaml) · [Astra remote](../configs/data/peg_in_hole_slow_astra_fast_router_remote.yaml) | [Qwen remote](../configs/inference/peg_in_hole_slow_qwen_fast_router_remote.yaml) · [Qwen local](../configs/inference/peg_in_hole_slow_qwen_fast_router_local.yaml) · [Astra remote](../configs/inference/peg_in_hole_slow_astra_fast_router_remote.yaml) | [Qwen remote](../configs/inference/peg_in_hole_slow_qwen_fast_vlm_remote.yaml) |
+
+Astra router presets use `OPENAI_API_KEY` and share [`_astra.yaml`](../configs/_astra.yaml).
+One reset request returns the complete plan and first pick box. Offline
+classify and letter read instructions from LeRobot episode metadata. Peg
+uses `meta/episode_prompts.jsonl`. The classify Astra + VLM deployment
+uses Chat Completions with `HINT_SLOW_MODEL`, `HINT_SLOW_BASE_URL` and
+`HINT_SLOW_API_KEY`. See [online reasoning](agent_architecture.md#online-slow-reasoning).
+
+Each directory has its own `_base.yaml`. A single `extends` name or a list
+of names is resolved relative to the child file. Parents merge left to right,
+then the child overrides them. Nested maps merge and lists replace. Check the
+machine-specific paths before running. YAML values do not expand environment
+variables such as `$HOME`.
 
 ## Configure the models
 
@@ -45,7 +58,7 @@ frames must align with parquet rows.
 Create `configs/data/my_classify.yaml`:
 
 ```yaml
-extends: reasoning_agent_classify
+extends: classify_slow_qwen_fast_router_remote
 vlm:
   model_path: /absolute/path/to/Qwen3-VL-8B-Instruct
 grounding:
@@ -140,7 +153,7 @@ color/shape vocabulary from the data config plus
 ```bash
 python -m hint.dataset_export.tools.annotate_peg_in_hole_prompts \
   --dataset-root /absolute/path/to/lerobot_dataset \
-  --config configs/data/reasoning_agent_peg_in_hole.yaml
+  --config configs/data/peg_in_hole_slow_qwen_fast_router_remote.yaml
 ```
 
 The command writes `<dataset-root>/meta/episode_prompts.jsonl` by default
@@ -158,7 +171,7 @@ Create `configs/inference/my_classify.yaml`. Set the same Qwen, DINO, and SAM2
 paths as above, plus the trained router checkpoint:
 
 ```yaml
-extends: reasoning_agent_classify_predict
+extends: classify_slow_qwen_fast_router_remote
 output:
   root: outputs
   log_dir: outputs/logs
@@ -205,9 +218,20 @@ One service process maintains one active episode.
 
 The Piper client sends `robot_state` as a JSON array of 14 values. Supply effort
 or explicit low-dimensional inputs for a router trained with state and effort.
-For the supplied router, `low_dim_window` is a 12×28 JSON array ordered oldest to
+For the trained router, `low_dim_window` is a 12×28 JSON array ordered oldest to
 newest. Build it at the training sampling rate; the server's fallback history
 advances once per request, which can be slower.
+
+The stage-free sorting and spelling monitors ignore effort by default.
+For insertion, `peg_in_hole_slow_qwen_fast_vlm_remote.yaml` enables
+`agents.fast.use_force` to read joint and jaw torques from the existing
+Piper window. Set it to `false` to omit torques from Qwen and the decision
+rules. A state-only 12×14 window also works. See
+[contact tracking](agent_architecture.md#contact-tracking-and-spelling)
+for the placement handoff and missing-signal behavior.
+See the [monitor interface](agent_architecture.md#monitor-interface-and-piper-deployment)
+for input units, update cadence, debounce and the meaning of `route_key`,
+`progress_scope` and `needs_reasoning`.
 
 Images in responses are base64-encoded (JPEG by default). Attention modes also
 return per-camera `semantic_grounding`. The action policy consumes these outputs;

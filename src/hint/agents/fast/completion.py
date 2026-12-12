@@ -107,6 +107,15 @@ class SubtaskManager:
         self._prev_stage: StageName | None = None
         self._visited_completion = False
         self._planned = False
+        self.placing = False
+
+    def complete_action(self, task_state: TaskState) -> None:
+        """Keep the same object through pick and place. Only placement consumes it."""
+        if self.placing:
+            self._advance(task_state)
+            self.placing = False
+        else:
+            self.placing = True
 
     # --- subtask views over the task memory -------------------------------
 
@@ -138,7 +147,15 @@ class SubtaskManager:
 
     # --- scheduling --------------------------------------------------------
 
-    def observe(self, *, decision: StageDecision, task_state: TaskState | None) -> bool:
+    def observe(
+        self,
+        *,
+        decision: StageDecision,
+        task_state: TaskState | None,
+        execution_failed: bool = False,
+        completed: bool = False,
+        grounding_lost: bool = False,
+    ) -> bool:
         """Update the active subtask from the confirmed pattern. Returns True if advanced."""
         if not self.enabled or task_state is None or not task_state.target_labels:
             return False
@@ -150,6 +167,11 @@ class SubtaskManager:
             self._planned = True
 
         stage = decision.confirmed_stage
+
+        if execution_failed or completed:
+            self._prev_stage = stage
+            self._visited_completion = False
+            return completed and not execution_failed and self._advance(task_state)
 
         if self._prev_stage is None:
             self._prev_stage = stage
@@ -170,7 +192,9 @@ class SubtaskManager:
         if stage in self.completion_stages:
             self._visited_completion = True
         elif self._visited_completion:
-            advanced = self._advance(task_state)
+            # Redetection can route back to a free view of the same object.
+            if not grounding_lost:
+                advanced = self._advance(task_state)
             self._visited_completion = False
         self._prev_stage = stage
         return advanced
@@ -217,6 +241,8 @@ class SubtaskManager:
 
     @staticmethod
     def _plan(task_state: "TaskState") -> None:
+        if "model_subtasks" in task_state.metadata:
+            return  # Only advance the cursor through the VLM's plan.
         from hint.tasks.operations import plan_next_target
 
         task_state.target_block_id, task_state.target_placement_id = plan_next_target(task_state)

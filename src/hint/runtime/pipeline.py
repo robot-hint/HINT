@@ -32,7 +32,7 @@ from hint.interface.attention import (
     resolve_output_resolution,
     zero_attention_payload,
 )
-from hint.agents.fast.router.runtime.predictor import StagePredictor, StagePrediction, build_stage_predictor
+from hint.agents.fast.monitor.types import StagePredictor
 from hint.agents.fast.router.runtime.manipulation_pattern_router import ManipulationPatternRouter
 from hint.agents.fast.router.runtime.source import AnnotationStageSource, PredictStageSource, build_stage_source
 from hint.core.routing import (
@@ -86,6 +86,7 @@ class StageAwareStepResult:
     semantic_grounding: dict[CameraName, dict[str, Any] | None]
     frame_idx: int
     metadata: dict[str, Any] = field(default_factory=dict)
+    output_cameras: tuple[CameraName, ...] | None = None
 
 
 @dataclass
@@ -107,6 +108,7 @@ class PatternUpdate:
     metadata: dict[str, Any]
     frame_idx: int
     epoch: int
+    defer_grounding: bool = False
 
 
 @dataclass
@@ -150,7 +152,7 @@ class _Runtime:
         self.router = self.fast_agent.router
         self.tracker_manager = self.fast_agent.intent_manager.tracking
         self.render_config = MaskRenderConfig.from_config(self.config)
-        self.stage_source = build_stage_source(self.config)
+        self.stage_source = build_stage_source(self.config) if self.router is not None else None
         # In predict mode with a configured checkpoint, the runtime classifies the
         # incoming frame itself (no externally supplied stage required).
         self.stage_predictor = self.fast_agent.predictor

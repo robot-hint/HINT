@@ -84,6 +84,9 @@ def get_task_prompts(task_name: str | None = None, config: dict[str, Any] | None
 
 
 def build_subtask_manager(config: dict[str, Any] | None = None) -> SubtaskManager:
+    from hint.core.runtime_options import joint_intent_enabled
+    if config and joint_intent_enabled(config):
+        return SubtaskManager.from_config(config)
     handler = get_task_handler(config=config)
     return SubtaskManager.from_config(
         config or {},

@@ -6,6 +6,8 @@ import logging
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Protocol, Sequence
 
+from hint.core.runtime_options import joint_intent_enabled
+from hint.tools.vlm.backend import OnlineVLMError
 from hint.core.routing import (
     DEXTEROUS_CONTACT_STAGE,
     FREE_MOVE_STAGE,
@@ -398,6 +400,17 @@ def resolve_reset_detector(config: dict[str, Any] | None = None) -> str:
     return str(config.get("grounding", {}).get("reset_detector", "dino")).lower()
 
 
+def requires_dino(config: dict[str, Any]) -> bool:
+    if joint_intent_enabled(config):
+        return False
+    grounding = config.get("grounding", {})
+    return (
+        resolve_reset_detector(config) == "dino"
+        or str(grounding.get("grounder", "dino")).lower() == "dino"
+        or bool(grounding.get("qwen_dino_fallback"))
+    )
+
+
 def _grounding_defaults(config: dict[str, Any] | None) -> dict[str, float]:
     grounding = config.get("grounding", {})
     return {
@@ -461,6 +474,8 @@ def _qwen_boxes(
             return result.boxes
         box = qwen_box(image, phrase)
         return [box] if box is not None else []
+    except OnlineVLMError:
+        raise
     except Exception:
         _logger.exception("Qwen reset grounding failed for phrase=%r", phrase)
         return []
@@ -608,6 +623,8 @@ def qwen_box(image: Any, prompt: str) -> tuple[float, float, float, float] | Non
         from hint.agents.slow.semantic_grounder.qwen import qwen_ground_phrase
 
         return qwen_ground_phrase(image, prompt)
+    except OnlineVLMError:
+        raise
     except Exception:
         return None
 

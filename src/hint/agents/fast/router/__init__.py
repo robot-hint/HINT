@@ -3,7 +3,8 @@
 The package is intentionally split by responsibility:
 
 ``runtime``
-    Online manipulation-pattern prediction, stabilization, and routed rendering.
+    Stage sources, stabilization and routing. Online prediction lives in
+    ``hint.agents.fast.monitor``.
 ``models`` and ``data``
     Shared model and LeRobot dataset implementations.
 ``train``, ``annotation``, and ``evaluation``

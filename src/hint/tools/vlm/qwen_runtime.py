@@ -82,9 +82,54 @@ class QwenRuntime:
     model_path: str = ""
     model_class: str = ""
 
-    def generate(self, images, prompt: str, *, max_new_tokens: int) -> str:
+    @torch.inference_mode()
+    def score_choices(self, images, questions: list[tuple[str, str]]) -> list[list[float]]:
+        """Score independent single-token answers in one batched prefill.
+
+        The caller supplies patch-aligned RGB images. Do not resize a second
+        time to the processor's default minimum (which inflates wrist views).
+        """
+        processor = self.processor
+        image_items = [{"type": "image", "image": image} for image in images]
+        texts, ids = [], []
+        for question, choices in questions:
+            message = {"role": "user", "content": [
+                *image_items, {"type": "text", "text": question},
+            ]}
+            texts.append(processor.apply_chat_template(
+                [message], tokenize=False, add_generation_prompt=True,
+            ))
+            tokens = [processor.tokenizer.encode(c, add_special_tokens=False) for c in choices]
+            if not tokens or any(len(t) != 1 for t in tokens):
+                raise ValueError("Each answer must be a single token")
+            ids.append([t[0] for t in tokens])
+        inputs = processor(
+            text=texts, images=list(images) * len(texts), do_resize=False,
+            padding=True, padding_side="left", return_tensors="pt",
+        ).to(self.model.device)
+        with qwen_generate_context(self):
+            logits = self.model(**inputs, use_cache=False, logits_to_keep=1).logits[:, -1]
+            probs = [row[index].float().softmax(-1) for row, index in zip(logits, ids)]
+            return [p.tolist() for p in probs]
+
+    def generate(
+        self,
+        images,
+        prompt: str,
+        *,
+        max_new_tokens: int,
+        min_pixels: int | None = None,
+        max_pixels: int | None = None,
+    ) -> str:
         from hint.tools.vlm.prompt import generate_qwen_images
-        return generate_qwen_images(images, prompt, self, max_new_tokens)
+        return generate_qwen_images(
+            images,
+            prompt,
+            self,
+            max_new_tokens,
+            min_pixels=min_pixels,
+            max_pixels=max_pixels,
+        )
 
 
 

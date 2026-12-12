@@ -137,6 +137,9 @@ def resolve_policy_instruction(
     """Policy instruction for the active subtask under ``stage_name``."""
     if task_state is None:
         return ""
+    steps = task_state.metadata.get("model_subtasks")
+    if steps is not None:
+        return steps[task_state.progress_idx] if task_state.progress_idx < len(steps) else ""
     from hint.tasks import get_task_handler
     from hint.tasks.base import without_spatial_modifiers
     from hint.tasks.spec import load_task_spec

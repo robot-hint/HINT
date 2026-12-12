@@ -13,34 +13,69 @@ from io import BytesIO
 import json
 import os
 from typing import Any, Protocol, Sequence
-from urllib.request import Request, urlopen
 
+import requests
 from PIL import Image
+
+from hint.tools.profiling import PROFILER
 
 
 class VisionLanguageModel(Protocol):
     def generate(self, images: Sequence[Image.Image], prompt: str, *, max_new_tokens: int) -> str: ...
 
 
-@dataclass
-class ChatCompletionsModel:
-    """Multimodal Chat Completions transport (hosted models or local servers)."""
+class OnlineVLMError(RuntimeError):
+    """The API did not return a usable model answer."""
 
+
+def _image_url(image: Image.Image, fmt: str) -> str:
+    buffer = BytesIO()
+    image.convert("RGB").save(buffer, format=fmt, quality=95)
+    encoded = base64.b64encode(buffer.getvalue()).decode("ascii")
+    return f"data:image/{fmt.lower()};base64,{encoded}"
+
+
+@dataclass
+class OnlineVLM:
     base_url: str
     model: str
     api_key_env: str = "OPENAI_API_KEY"
     timeout: float = 120.0
+    _session: requests.Session = field(default_factory=requests.Session, init=False, repr=False, compare=False)
+
+    def __post_init__(self):
+        if self.api_key_env and not os.getenv(self.api_key_env, "").strip():
+            raise ValueError(f"Set {self.api_key_env} for online VLM {self.model}")
+
+    def _post(self, path: str, payload: dict) -> dict:
+        headers = {"Content-Type": "application/json"}
+        if self.api_key_env:
+            headers["Authorization"] = f"Bearer {os.environ[self.api_key_env].strip()}"
+        url = self.base_url.rstrip("/") + path
+        try:
+            with PROFILER.section("grounding/online_vlm"):
+                response = self._session.post(url, json=payload, headers=headers, timeout=self.timeout,
+                                              allow_redirects=False)
+                if not 200 <= response.status_code < 300:
+                    request_id = response.headers.get("x-request-id")
+                    raise OnlineVLMError(f"{self.model} HTTP {response.status_code}, request {request_id}")
+                result = response.json()
+        except (requests.RequestException, ValueError) as exc:
+            raise OnlineVLMError(f"{self.model} request failed: {type(exc).__name__}") from exc
+        if not isinstance(result, dict):
+            raise OnlineVLMError("Expected a JSON object from the VLM")
+        return result
+
+
+@dataclass
+class ChatCompletionsModel(OnlineVLM):
     token_limit_field: str = "max_completion_tokens"
     minimum_completion_tokens: int = 0
     extra_body: dict[str, Any] = field(default_factory=dict)
 
     def generate(self, images: Sequence[Image.Image], prompt: str, *, max_new_tokens: int) -> str:
-        content = []
-        for image in images:
-            buffer = BytesIO()
-            image.convert("RGB").save(buffer, format="PNG")
-            encoded = base64.b64encode(buffer.getvalue()).decode("ascii")
-            content.append({"type": "image_url", "image_url": {"url": f"data:image/png;base64,{encoded}"}})
+        content = [{"type": "image_url", "image_url": {"url": _image_url(image, "PNG")}}
+                   for image in images]
         content.append({"type": "text", "text": prompt})
         payload = {
             **self.extra_body,
@@ -48,14 +83,43 @@ class ChatCompletionsModel:
             "messages": [{"role": "user", "content": content}],
             self.token_limit_field: max(max_new_tokens, self.minimum_completion_tokens),
         }
-        headers = {"Content-Type": "application/json"}
-        if self.api_key_env:
-            headers["Authorization"] = f"Bearer {os.environ[self.api_key_env]}"
-        request = Request(self.base_url.rstrip("/") + "/chat/completions",
-                          data=json.dumps(payload).encode(), headers=headers)
-        with urlopen(request, timeout=self.timeout) as response:
-            result = json.load(response)
-        return result["choices"][0]["message"]["content"].strip()
+        result = self._post("/chat/completions", payload)
+        try:
+            return result["choices"][0]["message"]["content"].strip()
+        except (KeyError, IndexError, TypeError, AttributeError) as exc:
+            raise OnlineVLMError("Missing chat completion text") from exc
+
+
+@dataclass
+class ResponsesModel(OnlineVLM):
+    reasoning_effort: str | None = None
+    minimum_completion_tokens: int = 0
+    extra_body: dict[str, Any] = field(default_factory=dict)
+
+    def generate(self, images: Sequence[Image.Image], prompt: str, *, max_new_tokens: int) -> str:
+        content = [{"type": "input_image", "image_url": _image_url(image, "JPEG"), "detail": "high"}
+                   for image in images]
+        content.append({"type": "input_text", "text": prompt})
+        payload = {
+            **self.extra_body,
+            "model": self.model,
+            "input": [{"role": "user", "content": content}],
+            "max_output_tokens": max(max_new_tokens, self.minimum_completion_tokens),
+            "store": False,
+        }
+        if self.reasoning_effort:
+            payload["reasoning"] = {"effort": self.reasoning_effort}
+        result = self._post("/responses", payload)
+        if result.get("status") != "completed":
+            reason = (result.get("incomplete_details") or {}).get("reason")
+            raise OnlineVLMError(f"{self.model} response incomplete: {reason or result.get('status')}")
+        text = "\n".join(
+            part.get("text", "") for item in result.get("output", []) if item.get("type") == "message"
+            for part in item.get("content", []) if part.get("type") == "output_text"
+        ).strip()
+        if not text:
+            raise OnlineVLMError(f"{self.model} returned no output text")
+        return text
 
 
 def build_vlm(settings: dict[str, Any]) -> VisionLanguageModel:
@@ -63,17 +127,26 @@ def build_vlm(settings: dict[str, Any]) -> VisionLanguageModel:
     if backend == "local":
         from hint.tools.vlm.qwen_runtime import load_qwen_runtime
         return load_qwen_runtime(settings["model_path"], settings.get("model_class", "auto"))
-    if backend == "chat_completions":
-        model = settings.get("model") or os.environ[settings["model_env"]]
-        base_url = settings.get("base_url") or os.environ[settings["base_url_env"]]
-        return ChatCompletionsModel(
-            base_url=base_url, model=model,
+    if backend in {"online_vlm", "chat_completions"}:
+        api = settings.get("api", "responses" if backend == "online_vlm" else backend)
+        base_url = settings.get("base_url")
+        if not base_url:
+            env = settings.get("base_url_env")
+            base_url = os.environ[env] if env else os.getenv("OPENAI_BASE_URL", "https://api.openai.com/v1")
+        options = dict(
+            base_url=base_url, model=settings.get("model") or os.environ[settings["model_env"]],
             api_key_env=settings.get("api_key_env", "OPENAI_API_KEY"),
             timeout=float(settings.get("timeout", 120)),
-            token_limit_field=settings.get("token_limit_field", "max_completion_tokens"),
             minimum_completion_tokens=int(settings.get("minimum_completion_tokens", 0)),
             extra_body=dict(settings.get("extra_body", {})),
         )
+        if api == "responses":
+            return ResponsesModel(**options, reasoning_effort=settings.get("reasoning_effort"))
+        if api == "chat_completions":
+            return ChatCompletionsModel(
+                **options, token_limit_field=settings.get("token_limit_field", "max_completion_tokens")
+            )
+        raise ValueError(f"Unknown online VLM API: {api}")
     raise ValueError(f"Unknown VLM backend: {backend}")
 
 
@@ -128,6 +201,9 @@ def release_vlm_backends() -> None:
     import gc
     global _default_slow
     _default_slow = None
+    for model in _models.values():
+        if isinstance(model, OnlineVLM):
+            model._session.close()
     _models.clear()
     gc.collect()
     import torch

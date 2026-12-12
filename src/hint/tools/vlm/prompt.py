@@ -14,6 +14,7 @@ from typing import TYPE_CHECKING, Literal
 
 from PIL import Image
 
+from hint.tools.vlm.backend import OnlineVLMError
 from hint.tools.profiling import PROFILER
 
 if TYPE_CHECKING:
@@ -56,18 +57,34 @@ def generate_qwen_images(
     prompt: str,
     runtime: QwenRuntime,
     max_new_tokens: int,
+    *,
+    min_pixels: int | None = None,
+    max_pixels: int | None = None,
 ) -> str:
-    """Execute one task-agnostic Qwen image/text generation request."""
+    """Execute one task-agnostic Qwen image/text generation request.
+
+    ``min_pixels`` / ``max_pixels`` cap each image before tokenization. The fast
+    router sets them so three camera views stay inside a 5–10 Hz budget.
+    Grounding leaves them unset and keeps the processor default.
+    """
 
     from qwen_vl_utils import process_vision_info
 
     from hint.tools.vlm.qwen_runtime import qwen_generate_context
 
+    image_items = []
+    for image in images:
+        item = {"type": "image", "image": image}
+        if min_pixels is not None:
+            item["min_pixels"] = int(min_pixels)
+        if max_pixels is not None:
+            item["max_pixels"] = int(max_pixels)
+        image_items.append(item)
     messages = [
         {
             "role": "user",
             "content": [
-                *({"type": "image", "image": image} for image in images),
+                *image_items,
                 {"type": "text", "text": prompt},
             ],
         }
@@ -171,6 +188,8 @@ def ground_bbox_with_prompt(
             exclude_pad=exclude_pad,
             prefer=prefer,
         )
+    except OnlineVLMError:
+        raise
     except Exception:
         _logger.exception("VLM bbox prompt failed")
         return None
@@ -198,6 +217,8 @@ def ground_boxes_with_prompt(
             exclude_bbox=exclude_bbox,
             exclude_pad=exclude_pad,
         )
+    except OnlineVLMError:
+        raise
     except Exception:
         _logger.exception("VLM boxes prompt failed")
         return []

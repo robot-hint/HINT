@@ -7,6 +7,7 @@ import time
 from dataclasses import dataclass, replace
 from typing import Any
 
+from hint.agents.fast.monitor.stability import PendingSwitch
 from hint.agents.fast.router.runtime.registry import StageRegistry
 from hint.core.routing import StageClassifierOutput, StageDecision
 
@@ -170,9 +171,7 @@ class StageStabilizer:
         self.gated_stage_ids = gated_stage_ids
         self.gated_transitions = gated_transitions
         self.confirmed_stage_id = self.default_stage_id
-        self._candidate_stage_id: int | None = None
-        self._candidate_count = 0
-        self._candidate_since: float | None = None
+        self._pending = PendingSwitch()
         self._confirmed_progress: float | None = None
         self._pending_confirmed_progress: float | None = None
         self._pending_candidate_progress: float | None = None
@@ -183,9 +182,7 @@ class StageStabilizer:
         self._clear_candidate()
 
     def _clear_candidate(self) -> None:
-        self._candidate_stage_id = None
-        self._candidate_count = 0
-        self._candidate_since = None
+        self._pending.clear()
         self._pending_confirmed_progress = None
         self._pending_candidate_progress = None
 
@@ -247,7 +244,7 @@ class StageStabilizer:
         stage advances rather than staying stuck in the one it already left.
         """
         limit = self.progress_gate.override_after_frames
-        return limit > 0 and self._candidate_count >= limit
+        return limit > 0 and self._pending.count >= limit
 
     def update(
         self,
@@ -264,21 +261,15 @@ class StageStabilizer:
             return self.confirmed_stage_id, False
 
         now = time.monotonic()
-        if stage_id == self._candidate_stage_id:
-            self._candidate_count += 1
-        else:
-            self._candidate_stage_id = stage_id
-            self._candidate_count = 1
-            self._candidate_since = now
+        self._pending.observe(stage_id, now)
+        if self._pending.count == 1:
             self._pending_confirmed_progress = None
             self._pending_candidate_progress = None
 
         if output is not None:
             self._observe_progress(output, stage_id)
 
-        if self._candidate_count < self.stable_frames:
-            return self.confirmed_stage_id, False
-        if self._candidate_since is not None and now - self._candidate_since < self.stable_sec:
+        if not self._pending.ready(now, self.stable_frames, self.stable_sec):
             return self.confirmed_stage_id, False
         if self._gate_applies(stage_id) and not self._gate_allows(output):
             if not self._gate_override_due():
@@ -288,7 +279,7 @@ class StageStabilizer:
                 "(current=%s candidate=%s)",
                 self.confirmed_stage_id,
                 stage_id,
-                self._candidate_count,
+                self._pending.count,
                 self._pending_confirmed_progress,
                 self._pending_candidate_progress,
             )

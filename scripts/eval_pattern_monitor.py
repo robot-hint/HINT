@@ -5,7 +5,7 @@ training-aligned 12x28 proprio window. It does not load SAM2 or Qwen.
 
     python -m scripts.eval_pattern_monitor \
         --dataset-root /mnt/hzx/data/lerobot/Zzming/piper_classify/classify_v3 \
-        --config configs/inference/reasoning_agent_classify_predict_local.yaml \
+        --config configs/inference/classify_slow_qwen_fast_router_local.yaml \
         --sweep
 """
 
@@ -29,7 +29,7 @@ from hint.agents.fast.router.data.dataset import LeRobotPaths  # noqa: E402
 from hint.agents.fast.router.runtime.manipulation_pattern_router import (  # noqa: E402
     ManipulationPatternRouter,
 )
-from hint.agents.fast.router.runtime.predictor import build_stage_predictor  # noqa: E402
+from hint.agents.fast.monitor.router_monitor import build_stage_predictor  # noqa: E402
 from hint.core.config_loader import load_reasoning_config  # noqa: E402
 from hint.core.routing import StageClassifierOutput  # noqa: E402
 
@@ -45,7 +45,7 @@ def parse_args() -> argparse.Namespace:
     )
     parser.add_argument(
         "--config",
-        default=str(ROOT / "configs/inference/reasoning_agent_classify_predict_local.yaml"),
+        default=str(ROOT / "configs/inference/classify_slow_qwen_fast_router_local.yaml"),
     )
     parser.add_argument("--pattern-hz", type=float, default=15.0)
     parser.add_argument("--confirm-frames", type=int, default=3)

@@ -1,0 +1,8 @@
+extends: [peg_in_hole_slow_qwen_fast_router_remote, ../_astra]
+
+dataset:
+  task_context:
+    fields: []
+
+tracker:
+  staged_model_loading: false

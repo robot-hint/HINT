@@ -64,6 +64,23 @@ class GroundingSelection:
     verification_mode: str | None = None
 
 
+def select_normalized_box(
+    box: list[float] | None, image_size: tuple[int, int], *, max_area: float, source: str,
+) -> GroundingSelection | None:
+    """Validate a 0–1000 model box and convert it to a pixel-space tracking seed."""
+    if box is None:
+        return None
+    if not isinstance(box, list) or len(box) != 4 or any(type(v) not in (int, float) for v in box):
+        raise ValueError("expected four numeric coordinates")
+    x1, y1, x2, y2 = box
+    if not (0 <= x1 < x2 <= 1000 and 0 <= y1 < y2 <= 1000):
+        raise ValueError("expected an ordered box within 0–1000")
+    w, h = image_size[0] / 1000, image_size[1] / 1000
+    if min((x2 - x1) * w, (y2 - y1) * h) < 1 or (x2 - x1) * (y2 - y1) > max_area * 1e6:
+        raise ValueError("box outside configured size limits")
+    return GroundingSelection((x1 * w, y1 * h, x2 * w, y2 * h), source)
+
+
 def _known_target_bbox(task_state: Any, stage_name: str | None):
     if task_state is None:
         return None

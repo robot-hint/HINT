@@ -15,6 +15,7 @@ import numpy as np
 from PIL import Image
 
 from hint.tools.profiling import PROFILER
+from hint.core.runtime_options import joint_intent_enabled
 from hint.core.routing import (
     ALL_CAMERAS,
     FREE_MOVE_STAGE,
@@ -28,6 +29,7 @@ from hint.interface.attention import (
 )
 from hint.tools.detection.dino import DinoClient
 from hint.agents.slow.semantic_grounder.selection import (
+    GroundingSelection,
     free_move_grounding_delay_frames,
     resolve_grounding_selection,
     should_defer_free_move_grounding,
@@ -66,7 +68,7 @@ class TrackingManager:
         # continuously, so propagation drifts/lags and distorts the mask; a fresh
         # grounding per frame keeps the box locked on the target. Costs one grounder
         # call per primary camera per step.
-        self.ground_every_step = bool(grounding_cfg.get("ground_every_step", False))
+        self.ground_every_step = not joint_intent_enabled(config) and bool(grounding_cfg.get("ground_every_step"))
         self.states = empty_camera_states()
         # Frames spent in the current free_move segment (0 on entry). Used to defer
         # grounding/VLM until the arm clears the global view after transport.
@@ -192,6 +194,26 @@ class TrackingManager:
         for camera, state in self.states.items():
             if camera not in primary and state.valid:
                 state.invalidate()
+
+    def route_joint_tracks(self, decision, cameras, key):
+        """Keep tracks only while their camera, subtask and role remain active."""
+        for camera, state in self.states.items():
+            if state.last_grounded_frame_idx is None:
+                continue
+            if camera not in cameras or state.metadata.get("intent_key") != key:
+                self.states[camera] = CameraTrackerState(camera)
+        if decision.stage_changed:
+            self._free_move_frames_in_stage = 0
+        defer = self._defer_free_move_grounding(decision)
+        self._advance_free_move_frame_counter(decision)
+        return defer
+
+    def joint_due(self, camera, frame_idx, retry_frames):
+        state = self.states[camera]
+        if state.valid and not state.metadata.get("tracking_frozen"):
+            return False
+        last = state.last_grounded_frame_idx
+        return last is None or frame_idx - last >= retry_frames
 
     def needs_reasoning(
         self,
@@ -364,6 +386,20 @@ class TrackingManager:
 
         self._advance_free_move_frame_counter(decision)
 
+    def _seed_open_wrist(self, seed, image, prompt, state):
+        """On the first open-jaw frame, seed the object between the fingers."""
+        w, h = image.size
+        box = tuple(value * scale for value, scale in zip(seed["box"], (w, h, w, h)))
+        x, y = seed["point"]
+        with PROFILER.section(f"sam/wrist_seed/{state.camera}", cuda=True):
+            mask, bbox = self.backend.init_from_bbox(
+                image=image, bbox_xyxy=box, prompt=prompt, state=state, point_xy=(x * w, y * h),
+            )
+        lo, hi = seed["area_ratio"]
+        if mask is None or bbox is None or not lo <= mask.mean() <= hi:
+            return None  # Missed the target or segmented the table. Ask the grounder.
+        return mask, bbox
+
     def ground_camera(
         self,
         *,
@@ -377,50 +413,62 @@ class TrackingManager:
         letter_padding: int = DEFAULT_RECOGNITION_PADDING,
         task_state: Any = None,
         allow_vlm: bool = True,
+        selection: GroundingSelection | None = None,
     ) -> bool:
         if verify_target is None:
             verify_target = target_letter
         target_letter = verify_target
         state = self.states[camera]
         grounding_cfg = self.config["grounding"]
-        selection = resolve_grounding_selection(
-            camera=camera,
-            image=image,
-            prompt=prompt,
-            task_state=task_state,
-            stage_name=stage_name,
-            config=self.config,
-            dino_client=self.dino_client,
-            verify_target=target_letter,
-            recognition_padding=letter_padding,
-            allow_vlm=allow_vlm,
-        )
-        PROFILER.mark_grounded(camera, selection.source)
-        bbox = selection.bbox_xyxy
-        if bbox is None:
-            state.invalidate()
-            state.prompt = prompt
-            state.last_grounded_frame_idx = frame_idx
-            state.metadata = {"grounding_source": selection.source}
-            return False
-        render_mode = self._resolve_render_mode(
-            task_state=task_state,
-            camera=camera,
-            stage_name=stage_name,
-            prompt=prompt,
-        )
-        if render_mode == AREA_PLACEMENT_RENDER_MODE:
-            # The bbox itself is the intended visual cue. SAM2 would instead
-            # segment a surrounding surface (for letter, usually the full board).
-            mask, bbox_xyxy = bbox_to_mask(image.size, bbox), bbox
+        seed = self.config.get("tracker", {}).get("wrist_seed")
+        seeded = None
+        if (selection is None and seed and camera in WRIST_CAMERAS
+                and self.backend.name == "sam2_memory" and state.metadata.pop("gripper_open", False)):
+            seeded = self._seed_open_wrist(seed, image, prompt, state)
+        if seeded is not None:
+            mask, bbox_xyxy = seeded
+            selection = GroundingSelection(bbox_xyxy, "open_wrist")
+            render_mode = "sam2"
+            PROFILER.mark_grounded(camera, selection.source)
         else:
-            with PROFILER.section(f"sam/init/{camera}", cuda=True):
-                mask, bbox_xyxy = self.backend.init_from_bbox(
-                    image=image,
-                    bbox_xyxy=bbox,
-                    prompt=prompt,
-                    state=state,
-                )
+            selection = selection or resolve_grounding_selection(
+                camera=camera,
+                image=image,
+                prompt=prompt,
+                task_state=task_state,
+                stage_name=stage_name,
+                config=self.config,
+                dino_client=self.dino_client,
+                verify_target=target_letter,
+                recognition_padding=letter_padding,
+                allow_vlm=allow_vlm,
+            )
+            PROFILER.mark_grounded(camera, selection.source)
+            bbox = selection.bbox_xyxy
+            if bbox is None:
+                state.invalidate()
+                state.prompt = prompt
+                state.last_grounded_frame_idx = frame_idx
+                state.metadata = {"grounding_source": selection.source}
+                return False
+            render_mode = self._resolve_render_mode(
+                task_state=task_state,
+                camera=camera,
+                stage_name=stage_name,
+                prompt=prompt,
+            )
+            if render_mode == AREA_PLACEMENT_RENDER_MODE:
+                # The bbox itself is the intended visual cue. SAM2 would instead
+                # segment a surrounding surface (for letter, usually the full board).
+                mask, bbox_xyxy = bbox_to_mask(image.size, bbox), bbox
+            else:
+                with PROFILER.section(f"sam/init/{camera}", cuda=True):
+                    mask, bbox_xyxy = self.backend.init_from_bbox(
+                        image=image,
+                        bbox_xyxy=bbox,
+                        prompt=prompt,
+                        state=state,
+                    )
         if not self._mask_is_valid(
             mask,
             image.size,
@@ -466,6 +514,8 @@ class TrackingManager:
         stage_name: str | None,
         prompt: str,
     ) -> str:
+        if joint_intent_enabled(self.config):
+            return "sam2"
         if transport_area_placement_enabled(
             config=self.config,
             task_state=task_state,

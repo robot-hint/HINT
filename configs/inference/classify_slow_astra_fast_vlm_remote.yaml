@@ -1,11 +1,12 @@
 # Hosted slow model + local Qwen-VL-2B monitoring.
 # Supply the actual model ID and endpoint offered by your deployment.
-extends: reasoning_agent_classify_vlm
+extends: classify_slow_qwen_fast_vlm_remote
 
 agents:
   slow:
     model:
-      backend: chat_completions
+      backend: online_vlm
+      api: chat_completions
       model_env: HINT_SLOW_MODEL
       base_url_env: HINT_SLOW_BASE_URL
       api_key_env: HINT_SLOW_API_KEY

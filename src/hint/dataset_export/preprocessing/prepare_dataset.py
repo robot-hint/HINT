@@ -25,6 +25,7 @@ import numpy as np
 from PIL import Image
 
 from hint.core.config_loader import DEFAULT_CONFIG_PATH, load_reasoning_config
+from hint.core.contracts import Event, ReasoningRequest
 from hint.core.runtime_options import (
     SEMANTIC_INTENT_ATTENTION,
     SEMANTIC_INTENT_BOTH,
@@ -76,7 +77,8 @@ from hint.dataset_export.tools.annotate_prompt_to_lerobot import (
 )
 from hint.interface.highlighting import MaskRenderConfig, render_mask_overlay
 from hint.tools.detection.dino import DinoClient
-from hint.agents.fast.router.runtime.predictor import StagePredictor, build_stage_predictor
+from hint.agents.fast.monitor.types import StagePredictor
+from hint.agents.fast.monitor.router_monitor import build_stage_predictor
 from hint.agents.fast.router.runtime.manipulation_pattern_router import ManipulationPatternRouter
 from hint.agents.fast.router.runtime.source import AnnotationStageSource, build_stage_source
 from hint.core.routing import (
@@ -97,6 +99,7 @@ from hint.interface.attention import (
 )
 from hint.tasks.operations import (
     current_target_label,
+    current_visual_target,
     is_task_complete,
     plan_next_target,
     resolve_policy_instruction,
@@ -105,7 +108,7 @@ from hint.tasks.operations import (
     summarize_target,
     target_count,
 )
-from hint.tasks.base import resolve_reset_detector
+from hint.tasks.base import requires_dino
 from hint.core.task_types import TaskContext, TaskState
 from hint.tasks import build_subtask_manager, get_task_handler
 from hint.agents.slow.semantic_grounder.selection import (
@@ -131,7 +134,7 @@ WRIST_CAMERAS = (LEFT_WRIST_CAMERA, RIGHT_WRIST_CAMERA)
 class WristTrackSegment:
     """A contiguous run of frames where one wrist camera is the active route.
 
-    Grounded once by DINO at ``start``; SAM2 video propagation fills the rest.
+    Grounded once at ``start``. SAM2 video propagation fills the rest.
     """
 
     camera: str
@@ -140,28 +143,15 @@ class WristTrackSegment:
     box: tuple[float, ...] | None
     prompt: str
     render_mode: str = "sam2"
-
-
-def requires_dino(config: dict[str, Any]) -> bool:
-    if resolve_reset_detector(config) == "dino":
-        return True
-    return str(config["grounding"]["grounder"]).lower() != "qwen"
+    intent_key: tuple[int, str] | None = None
+    subtask: str | None = None
+    grounding_source: str | None = None
 
 
 def current_subtask_label(task_state: TaskState) -> str | None:
     """Label of the active subtask: a letter, or an object such as "apple"."""
     target = current_target_label(task_state)
     return target.lower() if target else None
-
-
-def segment_grounding_prompt(camera: str, route_prompt: str, task_state: TaskState) -> str | None:
-    """Prompt to ground a new segment on ``camera``.
-
-    The route prompt already names the active subtask's target for this action
-    pattern, on every camera.
-    """
-    del camera, task_state
-    return route_prompt
 
 
 def ground_track_segment_box(
@@ -171,17 +161,12 @@ def ground_track_segment_box(
     seg_prompt: str,
     task_state: TaskState,
     stage_name: str,
-    grounder: str,
-    grounding_cfg: dict[str, Any],
     dino_client: DinoClient | None,
     config: dict[str, Any],
     qwen_ground_phrase: Any,
-    qwen_max_new_tokens: int,
-    qwen_board_pad: int,
     recognition_padding: int,
 ) -> tuple[float, ...] | None:
     """Resolve one SAM2 seed through the same selector used by online inference."""
-    del grounder, grounding_cfg, qwen_max_new_tokens, qwen_board_pad
     selection = resolve_grounding_selection(
         camera=camera,
         image=image,
@@ -886,6 +871,7 @@ def build_stage_aware_success_flags(
     expected_frame_count: int,
     output_video_paths: dict[str, Path],
     skipped_segments: Sequence[str] | None = None,
+    grounded_picks: set[int] | None = None,
 ) -> dict[str, Any]:
     render_success, render_failure_reason = evaluate_multicam_render_success(
         task_state=task_state,
@@ -895,7 +881,12 @@ def build_stage_aware_success_flags(
         skipped_segments=skipped_segments,
     )
     vlm_success = evaluate_task_vlm_success(task_state)
-    dino_success, missing_targets = evaluate_task_detection_success(task_state, blocks)
+    if grounded_picks is None:
+        dino_success, missing_targets = evaluate_task_detection_success(task_state, blocks)
+    else:
+        # Deferred reset has no detector boxes. Count picks with non-empty tracks.
+        missing_targets = [label for i, label in enumerate(task_state.target_labels) if i not in grounded_picks] or None
+        dino_success = bool(task_state.target_labels) and not missing_targets
     task_complete, task_incomplete_reason = evaluate_task_completion(task_state)
     reset_failure = task_state.metadata.get("reset_failure")
     if reset_failure:
@@ -1010,13 +1001,8 @@ def process_stage_aware_episode(
     subtask_manager.reset()
     render_config = MaskRenderConfig.from_config(config)
     render_enabled = bool(config["render"]["enabled"])
-    grounding_cfg = config["grounding"]
-    grounder = str(grounding_cfg["grounder"]).lower()
-    qwen_cfg = grounding_cfg["qwen"]
-    qwen_max_new_tokens = int(qwen_cfg["max_new_tokens"])
-    qwen_board_pad = float(qwen_cfg["board_pad"])
     qwen_ground_phrase = None
-    if grounder == "qwen":
+    if config["grounding"]["grounder"].lower() == "qwen":
         from hint.agents.slow.semantic_grounder.qwen import qwen_ground_phrase as _qwen_ground_phrase
 
         qwen_ground_phrase = _qwen_ground_phrase
@@ -1065,20 +1051,25 @@ def process_stage_aware_episode(
     output_resolution = resolve_output_resolution(config)
 
     global_frames = camera_frames[GLOBAL_CAMERA]
-    task_handler = get_task_handler(config=config)
     from hint.agents.slow.agent import SlowAgent
-    task_state = SlowAgent(config).initialize(
+    slow = SlowAgent(config)
+    task_state = slow.initialize(
         image=global_frames[0],
         dino_client=dino_client,
         recognition_padding=recognition_padding,
         task_context=job.task_context,
     )
+    joint = slow.joint
+    task_handler = None if joint else get_task_handler(config=config)
     completed_subtasks = count_completed_subtasks(
         stage_ids=stage_ids,
         router=router,
         completion_stages=subtask_manager.completion_stages,
     )
-    align_auto_detected_targets_to_subtask_count(task_state, completed_subtasks)
+    if joint:
+        task_state.metadata["observed_subtask_count"] = completed_subtasks
+    else:
+        align_auto_detected_targets_to_subtask_count(task_state, completed_subtasks)
     init_blocks = list(task_state.blocks)
     initial_task_state = json.loads(dump_task_state(task_state))
     print(
@@ -1095,7 +1086,7 @@ def process_stage_aware_episode(
 
     # ---- Pass 1: stage logic + segment plan (+ global pick/place render if used) ----
     # SAM2 video propagation needs each contiguous camera-active run as a unit, so
-    # we first walk the episode recording one DINO box per segment, then propagate
+    # we first walk the episode recording one seed box per segment, then propagate
     # with the video predictor in pass 2.
     #
     # global_render_mode:
@@ -1136,7 +1127,7 @@ def process_stage_aware_episode(
                 f"{summarize_target(task_state)}",
                 flush=True,
             )
-            if re_recognize_on_stage_switch:
+            if re_recognize_on_stage_switch and not joint:
                 task_state = rerecognize_blocks_on_stage_switch(
                     episode_name=job.episode_name,
                     frame_index=frame_index,
@@ -1152,7 +1143,8 @@ def process_stage_aware_episode(
         # Subtask scheduling (memory): advance only when the action pattern leaves
         # the contact group for a free one, so the active subtask stays locked
         # through free_move -> pre_contact -> contact -> transport.
-        if subtask_manager.observe(decision=decision, task_state=task_state):
+        advanced = subtask_manager.observe(decision=decision, task_state=task_state)
+        if advanced:
             print(
                 f"[target_progress][{job.episode_name}] frame={frame_index} "
                 f"advanced_to_progress_idx={task_state.progress_idx} "
@@ -1160,20 +1152,18 @@ def process_stage_aware_episode(
                 flush=True,
             )
 
-        prompt = resolve_target_phrase(
-            decision=decision,
-            images=images,
-            task_state=task_state,
-            task_instruction=None,
-            config=config,
-        )
-        frame_instructions.append(
-            resolve_policy_instruction(
-                stage_name=decision.confirmed_stage,
-                task_state=task_state,
-                config=config,
+        if joint:
+            prompt = slow.target_phrase(
+                decision=decision, images=images, task_state=task_state,
+                event=Event.SUBTASK_COMPLETED if advanced else Event.CONTINUE,
             )
-        )
+        else:
+            prompt = resolve_target_phrase(
+                decision=decision, images=images, task_state=task_state, task_instruction=None, config=config,
+            )
+        frame_instructions.append(resolve_policy_instruction(
+            stage_name=decision.confirmed_stage, task_state=task_state, config=config,
+        ))
         if not block_mask_global:
             global_rendered.append(render_global_frame(images[GLOBAL_CAMERA], task_state))
 
@@ -1219,29 +1209,33 @@ def process_stage_aware_episode(
                     open_segment[camera] = None
                 continue
 
-            seg_prompt = segment_grounding_prompt(camera, prompt, task_state)
-            if segment is not None and segment.prompt != (seg_prompt or ""):
+            seg_prompt = prompt
+            intent_key = joint.key if joint else None
+            if segment and (segment.intent_key != intent_key or (not joint and segment.prompt != seg_prompt)):
                 segments[camera].append(segment)
                 segment = None
                 open_segment[camera] = None
 
             if segment is None:
-                if seg_prompt:
+                source = None
+                if joint:
+                    request = joint.request
+                    selection = joint.ground(
+                        camera=camera, image=images[camera], decision=decision,
+                        task_state=task_state, prompt=seg_prompt,
+                    )
+                    if request == ReasoningRequest.PLAN_AND_GROUND:
+                        seg_prompt = current_visual_target(task_state, decision.confirmed_stage)
+                        frame_instructions[-1] = task_state.metadata["model_subtasks"][task_state.progress_idx]
+                    box, source = selection.bbox_xyxy, selection.source
+                elif seg_prompt:
                     box = ground_track_segment_box(
-                        camera=camera,
-                        image=images[camera],
-                        seg_prompt=seg_prompt,
-                        task_state=task_state,
-                        stage_name=decision.confirmed_stage,
-                        grounder=grounder,
-                        grounding_cfg=grounding_cfg,
-                        dino_client=dino_client,
-                        config=config,
-                        qwen_ground_phrase=qwen_ground_phrase,
-                        qwen_max_new_tokens=qwen_max_new_tokens,
-                        qwen_board_pad=qwen_board_pad,
+                        camera=camera, image=images[camera], seg_prompt=seg_prompt,
+                        task_state=task_state, stage_name=decision.confirmed_stage,
+                        dino_client=dino_client, config=config, qwen_ground_phrase=qwen_ground_phrase,
                         recognition_padding=recognition_padding,
                     )
+                if seg_prompt:
                     mode_hook = getattr(task_handler, "resolve_segment_render_mode", None)
                     render_mode = (
                         str(
@@ -1262,6 +1256,9 @@ def process_stage_aware_episode(
                         box=box,
                         prompt=seg_prompt,
                         render_mode=render_mode,
+                        intent_key=intent_key,
+                        subtask=frame_instructions[-1] if joint else None,
+                        grounding_source=source,
                     )
             else:
                 segment.end = frame_index
@@ -1295,6 +1292,7 @@ def process_stage_aware_episode(
         video_tracker = Sam2VideoSegmentTracker(config)
 
     tracked_masks: dict[str, dict[int, np.ndarray]] = {camera: {} for camera in tracked_cameras}
+    grounded_picks = set() if joint else None
     skipped_segments: list[str] = []
     segment_diagnostics: list[dict[str, Any]] = []
     for camera in tracked_cameras:
@@ -1337,6 +1335,8 @@ def process_stage_aware_episode(
                 local_masks = video_tracker.track_segment(seg_frames, segment.box)
             diagnostic = summarize_segment_masks(segment, local_masks)
             segment_diagnostics.append(diagnostic)
+            if segment.intent_key and segment.intent_key[1] == "object_to_pick" and diagnostic["nonempty_frames"]:
+                grounded_picks.add(segment.intent_key[0])
             if diagnostic["produced_frames"] != seg_len or diagnostic["nonempty_frames"] == 0:
                 skipped_segments.append(
                     f"{camera} frames[{segment.start},{segment.end}] prompt='{segment.prompt}' "
@@ -1425,6 +1425,7 @@ def process_stage_aware_episode(
         expected_frame_count=frame_count,
         output_video_paths=job.output_video_paths,
         skipped_segments=skipped_segments,
+        grounded_picks=grounded_picks,
     )
     filled_instructions = carry_forward_instructions(frame_instructions)
     if success_flags["success"] and filled_instructions and all(filled_instructions):
@@ -1672,7 +1673,7 @@ def main() -> int:
         # device. Loading it in the parent would silently consume GPU 0.
         print("dino: initialization deferred to assigned GPU workers", flush=True)
     else:
-        print("dino: disabled (qwen-only)", flush=True)
+        print("dino: disabled (VLM only)", flush=True)
 
     output_roots = tuple(dict.fromkeys(
         root for root in (highlighting_root, attention_root) if root is not None

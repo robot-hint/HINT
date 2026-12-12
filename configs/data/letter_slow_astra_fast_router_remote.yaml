@@ -1,0 +1,6 @@
+extends: [letter_slow_qwen_fast_router_remote, ../_astra]
+
+dataset:
+  task_context:
+    source: lerobot
+    required: true

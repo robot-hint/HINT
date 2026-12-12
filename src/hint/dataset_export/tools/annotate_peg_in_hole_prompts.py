@@ -34,7 +34,7 @@ from hint.tasks.spec import ClassifySpec, load_task_spec
 DEFAULT_DATASET_ROOT = Path(
     "/dataset/robot/real_world/piper/lerobot/peg_in_hole/peg_in_hole_v4_5_merged"
 )
-DEFAULT_CONFIG = PROJECT_ROOT / "configs" / "data" / "reasoning_agent_peg_in_hole.yaml"
+DEFAULT_CONFIG = PROJECT_ROOT / "configs" / "data" / "peg_in_hole_slow_qwen_fast_router_remote.yaml"
 DEFAULT_PEG_COLOR = "white"
 PLACED_BLOCK_BOX_LIMITS = {
     "max_area_ratio": 0.14,

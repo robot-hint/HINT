@@ -77,6 +77,7 @@ class SAM2MemoryTrackerBackend:
         bbox_xyxy: BBoxXYXY,
         prompt: str,
         state: Any = None,
+        point_xy: tuple[float, float] | None = None,
     ) -> tuple[np.ndarray | None, BBoxXYXY | None]:
         del prompt
         cam = str(getattr(state, "camera", "default"))
@@ -89,8 +90,12 @@ class SAM2MemoryTrackerBackend:
             inf["images"] = {0: inf["images"][0]}
             inf["_img_dtype"] = inf["images"][0].dtype
             box = np.asarray(bbox_xyxy, dtype=np.float32)
+            points = {}
+            if point_xy is not None:
+                points = dict(points=np.asarray([point_xy], dtype=np.float32),
+                              labels=np.array([1], dtype=np.int32))
             self.predictor.add_new_points_or_box(
-                inference_state=inf, frame_idx=0, obj_id=1, box=box
+                inference_state=inf, frame_idx=0, obj_id=1, box=box, **points
             )
             self.predictor.propagate_in_video_preflight(inf)
             cond = inf["output_dict_per_obj"][0]["cond_frame_outputs"][0]
