@@ -576,6 +576,34 @@ _CONFIGS = [
     ),
 
     TrainConfig(
+        name="pi05_piper_spell_subtask",
+        checkpoint_base_dir="/data/checkpoints/finetuned/pi05/piper/letter",
+        exp_name="v1",
+        model=pi0_config.Pi0Config(pi05=True),
+        data=PiperDataConfig(
+            repo_id="/dataset/robot/real_world/piper/lerobot/letter/piper_letter_v2_big_annotation_merged_subtask_raw",
+            assets=AssetsConfig(asset_id="piper_letter_v2_big_annotation_merged_subtask_raw"),
+            base_config=DataConfig(prompt_from_task=True),
+            extra_delta_transform=True,
+        ),
+        lr_schedule=_optimizer.CosineDecaySchedule(
+            warmup_steps=5000,
+            peak_lr=2e-5,
+            decay_steps=40_000,
+            decay_lr=2e-7,
+        ),
+        optimizer=_optimizer.AdamW(clip_gradient_norm=1),
+        ema_decay=0.999,
+        weight_loader=weight_loaders.CheckpointWeightLoader("/data/checkpoints/base_models/pi05/pi05_base/params"),
+        num_train_steps=40_000,
+        batch_size=32,
+        num_workers=32,
+        save_interval=5000,
+        fsdp_devices=2,
+        keep_period=10000,
+    ),
+
+    TrainConfig(
         name="pi05_piper_sort_HINT",
         checkpoint_base_dir="/home/zjuhe/ckpt/finetuned/pi05/piper",
         exp_name="v1",
