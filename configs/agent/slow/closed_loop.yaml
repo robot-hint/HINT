@@ -1,0 +1,13 @@
+# Optional overlay for online VLM planning and the Fast pick/place monitor.
+closed_loop:
+  enabled: true
+
+  execution:
+    timeout_sec: 30
+    max_retries: 2
+
+  verification:
+    trigger: each_transfer  # final reviews the last transfer, failures, retries and timeouts.
+    settle_sec: 0.3
+    retry_interval_sec: 1.0
+    max_checks: 3

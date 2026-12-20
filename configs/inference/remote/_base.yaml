@@ -1,0 +1,2 @@
+# Inherit shared Qwen, tracking and stage settings.
+extends: ../local/_base

@@ -1,0 +1,85 @@
+# Shared inference settings and local Piper checkpoints.
+extends: ../../agent/slow/qwen
+
+deploy:
+  policy_url: ws://127.0.0.1:8001
+
+visual_steering_interface:
+  mode: both
+  policy_input_resolution: [224, 224]
+  agent_output_resolution: [224, 224]
+
+stages:
+  column: stage_id_gt
+  default_id: 1
+  ids:
+    1:
+      name: free_move
+      cameras: [global]
+    2:
+      name: pre_contact
+      cameras: [left_wrist]
+    3:
+      name: pre_contact
+      cameras: [right_wrist]
+    4:
+      name: dexterous_contact
+      cameras: [left_wrist]
+    5:
+      name: dexterous_contact
+      cameras: [right_wrist]
+    6:
+      name: transport_contact
+      cameras: [global]
+
+subtask:
+  completion_stages: &contact [dexterous_contact, transport_contact]
+  # Only confirmed contact observations count. A route override cannot complete a subtask.
+  completion_progress: 0.8
+  completion_frames: 2
+
+stage_aware:
+  stage_stability_frames: 2
+  progress_gate:
+    mode: both
+    start_threshold: 0.3
+    end_threshold: 0.7
+    override_after_frames: 5
+  # Unlisted transitions use only stage_stability_frames.
+  transition_rules:
+    - {from: free_move, to: pre_contact, frames: 2}
+    - {from: pre_contact, to: free_move, frames: 3}
+    - {from: pre_contact, to: *contact, frames: 2}
+    - {from: *contact, to: free_move, frames: 2, end_threshold: 0.8}
+    - {from: *contact, to: pre_contact, frames: 3, end_threshold: 0.8}
+    # Opposite wrists share a progress head within each stage.
+    - {from: pre_contact, to: pre_contact, frames: 3, progress: false}
+    - {from: dexterous_contact, to: dexterous_contact, frames: 3, progress: false}
+
+cameras:
+  global: images.global
+  left_wrist: images.left_wrist
+  right_wrist: images.right_wrist
+
+grounding:
+  qwen:
+    max_new_tokens: 16
+    output_mode: flat_array
+    reset_multi_max_new_tokens: 192
+  dino:
+    checkpoint: /path/to/checkpoints/groundingdino_swint_ogc.pth
+
+tracker:
+  sam2_checkpoint: "/path/to/checkpoints/sam2.1_hiera_small.pt"
+  sam2_model_cfg: "configs/sam2.1/sam2.1_hiera_s.yaml"
+  device: cuda
+
+profiling:
+  enabled: true
+
+render:
+  enabled: true
+  color: [0, 220, 120]
+  alpha: 0.32
+  outline_color: [255, 255, 255]
+  outline_width: 3

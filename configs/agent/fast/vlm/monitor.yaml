@@ -1,0 +1,44 @@
+# Shared Fast VLM prompts. Override individual fields in configs/tasks/<task>.yaml.
+fast:
+  vlm:
+    pick_action: pick
+    place_action: place
+    camera_visibility: >-
+      Prefer global unless the arm hides the target AND the target is centered
+      between widely separated black gripper fingers in a wrist view.
+
+    actions:
+      pick:
+        completion: grasp
+        camera: >-
+          Use global while approaching. When the open gripper blocks the
+          object in global, switch to its wrist for close-up tracking.
+        progress: 0=arm far away, 3=approaching object, 5=above it, 7=open fingers around it
+        success: securely grasped and lifted
+        failure: a clearly empty grasp or a dropped object after grasping
+
+      place:
+        completion: release_and_close
+        camera: Use global to track the destination while carrying.
+        carrying: Carrying the object to the destination.
+        progress: 0=just grasped, 3=lifting, 5=carrying, 7=over the destination
+        success: released at the destination
+        failure: the object has clearly fallen outside the destination
+
+      insert:
+        completion: align_and_release
+        camera: >-
+          Prefer global during transport. Use the carrying wrist for fine alignment
+          when the part approaches the target.
+        carrying: Carrying the part with the {side} gripper.
+        alignment: Arm motion slowed after transport. Check for alignment at the destination.
+        progress: 0=just grasped, 3=lifting, 5=carrying, 7=aligning at the slot or hole
+        success: seated and released
+        failure: the part has clearly been dropped outside the target
+
+      push:
+        completion: visual
+        camera: Keep the object and destination in view. Prefer global when both are visible.
+        progress: 0=far away, 3=approaching, 5=touching, 7=sliding toward the destination
+        success: the object has stopped inside the destination
+        failure: the object clearly fell off the work surface

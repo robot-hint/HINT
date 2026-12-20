@@ -1,0 +1,17 @@
+extends: ../../agent/fast/vlm/inference
+
+output:
+  root: outputs
+  log_dir: outputs/logs
+
+stage_source:
+  predict: null
+
+stage_aware:
+  skip_stages: []
+  progress_gate: false
+  free_move_grounding_delay_frames: 0
+
+tracker:
+  backend: sam2_memory
+  memory_frames: 24

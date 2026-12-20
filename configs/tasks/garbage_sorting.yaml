@@ -1,0 +1,83 @@
+# OOD sorting. Infer the items from the scene, even when episode text gives examples.
+name: garbage_sorting
+instruction: Sort loose items from left to right across the table. Put reusable tableware in the basket. Put everything else, including kitchen waste and packaging, in the trash can.
+
+settings:
+  fixed_instruction: true
+  # Near-vertical pairs have uncertain centers. Prefer the leftmost edge.
+  center_tolerance: 0.02
+  category_nouns:
+    tableware: [cup, mug, glass, plate, saucer, dish, bowl, spoon, fork, knife, chopsticks]
+    kitchen_waste: [foil, paper, tissue, wrapper, foam, sponge, bag, film, wrap, bottle, packaging]
+
+policy:
+  pick: "pick up the {label}"
+  place: "place {label} to the {placement}"
+
+fast:
+  vlm:
+    actions:
+      place:
+        completion: release
+        carrying: Carrying the object to its assigned container.
+        progress: 0=just grasped, 3=lifting, 5=carrying, 7=over the assigned container
+        success: released inside the assigned container
+
+slow:
+  # Joint scene planning uses these prompts with both Astra and local Qwen.
+  astra:
+    plan: >-
+      Scan the full table including transparent objects. Only reusable
+      eating or drinking utensils and dishes belong in the basket.
+      All other loose objects, including discarded bottles, foam, paper and
+      film, go in the trash can. Sort each loose
+      item once in a single left-to-right sequence by horizontal center in
+      the global view, regardless of category or row. Skip the destination
+      containers and correctly sorted items. Give a tight numeric box for every visible item.
+      Use lowercase names that distinguish similar items and the destination
+      names from the goal.
+    ground: >-
+      Box the whole target separately from touching items. For a destination,
+      include the entire container with its rim and outer walls.
+    review: >-
+      Verify release inside the assigned container. Retry items on the rim,
+      outside or in the wrong container. Leave correctly sorted items in place.
+      Use uncertain if the release or destination is unclear.
+
+  qwen:
+    commitment:
+      free: "the {label}"
+      contact: "the {placement}"
+    scene:
+      - key: objects
+        role: movable
+        boxes: all
+        ground_prompt: loose tableware and kitchen waste on the table
+        recognize_crop: true
+      - key: basket
+        role: placement
+        # The fixed area rule applies to all global destinations.
+        render: area
+        ground_prompt: the basket
+        recognize_crop: false
+      - key: trash_can
+        role: placement
+        ground_prompt: the trash can
+        recognize_crop: false
+    recognition:
+      crop: |
+        Identify the whole item from the image. Only reusable eating or drinking utensils and dishes are tableware. Classify all other objects including discarded bottles, foam, paper and film as kitchen_waste. Use a short lowercase name.
+        Return JSON only {"label": "<name>", "category": "tableware|kitchen_waste"}
+      crop_parser: label_category_json
+      crop_classify: category
+      crop_min_side: 256
+    classify:
+      category:
+        labels: [tableware, kitchen_waste]
+
+context:
+  source: detected
+  order: left_to_right
+  place_by:
+    tableware: basket
+    kitchen_waste: trash_can

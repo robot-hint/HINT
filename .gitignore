@@ -1,0 +1,78 @@
+# Byte-compiled / optimized / DLL files
+__pycache__/
+*.py[cod]
+*$py.class
+
+# Distribution / packaging
+.Python
+build/
+dist/
+*.egg-info/
+.eggs/
+
+# Virtual environments
+.venv/
+venv/
+env/
+.envs/
+ENV/
+
+# Test / coverage artifacts
+.pytest_cache/
+.coverage
+.coverage.*
+htmlcov/
+.mypy_cache/
+.pyre/
+.pytype/
+.ruff_cache/
+
+# Private tests live alongside the checkout but stay out of releases.
+tests/
+test_*.py
+*_test.py
+conftest.py
+
+# Internal recordings, diagnostics and evaluation workflows
+/scripts/eval_*.py
+/scripts/audit_*.py
+/scripts/compare_*.py
+/scripts/replay_*.py
+/scripts/*_replay.json
+/policy/pi/scripts/analyze_vit_attention_mass.py
+/src/hint/agents/fast/router/benchmarks/
+/src/hint/agents/fast/router/evaluation/
+/src/hint/agents/fast/tracking/eval_*.py
+/src/hint/serving/simulate_inference.py
+/configs/agent/fast/router/eval.yaml
+/docs/agent_refactor_validation.md
+/docs/replay.md
+
+# Logs
+*.log
+logs/
+
+# Local environment config
+.env
+.env.*
+
+# Local outputs
+outputs/
+temp
+
+# OS / editor noise
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+.codex
+.claude
+.agents
+
+# Policy π local artifacts
+policy/pi/assets/
+policy/pi/checkpoints/
+/checkpoints/router/
+policy/pi/data/
+policy/pi/wandb/
+policy/pi/.hf_cache/

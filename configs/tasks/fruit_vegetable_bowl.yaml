@@ -1,0 +1,51 @@
+# Identical left/right bowls. Do not merge into fruit_vegetable.yaml: baskets
+# are found by appearance (separate scene keys), bowls by bbox order (``as``).
+# Crop recognition and category classify inherit; placement ids come from ``as``.
+
+extends: fruit_vegetable
+name: fruit_vegetable_bowl
+instruction: Sort fruits into the right bowl and vegetables into the left bowl.
+
+fast:
+  vlm:
+    actions:
+      place:
+        carrying: Carrying the object to a bowl.
+        progress: 0=just grasped, 3=lifting, 5=carrying, 7=over the assigned bowl
+        success: released into the assigned bowl
+
+slow:
+  astra:
+    plan: >-
+      Sort each loose toy food once, left to right by center. Use one lowercase
+      food noun. Tomato and pepper are vegetables. Follow the goal's mapping
+      to "left bowl" or "right bowl", ordered by center in the global image.
+    ground: >-
+      Box the whole food including leaves, or the entire target bowl including
+      its rim, outer walls and base. Keep the global left/right assignment in wrist views.
+    review: >-
+      Verify the food was released inside the assigned bowl. Retry items on
+      the rim, outside the bowl or in the wrong bowl. Use uncertain if the
+      bowl identity or release is unclear. Count identical foods separately
+      and leave correctly sorted items in place.
+
+  qwen:
+    scene:
+      - key: objects
+        role: movable
+        boxes: all
+        ground_prompt: fruits and vegetables on the table
+        recognize_crop: true
+      - key: bowls
+        role: placement
+        boxes: all
+        ground_prompt: the bowls on the table
+        recognize_crop: false
+        distinguish: left_to_right
+        as: [left_bowl, right_bowl]
+        render: area
+
+context:
+  place_by:
+    fruit: right_bowl
+    vegetable: left_bowl

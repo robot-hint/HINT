@@ -1,0 +1,22 @@
+extends: [classify_slow_qwen_fast_router_local, _vlm]
+
+subtask:
+  pass_to_policy: true
+
+stage_aware:
+  seed_transport_from_reset: true
+
+grounding:
+  # DINO may split a radish into a white root and a leafy top.
+  merge_host_parts:
+    host_labels: [radish, daikon]
+    part_labels: [lettuce, spinach, leaf, leaves]
+
+# Normalized Piper wrist coordinates at jaw opening. Set to null on other mounts.
+tracker:
+  wrist_seed:
+    box: [0.26, 0.18, 0.74, 0.80]
+    point: [0.53, 0.43]
+    area_ratio: [0.04, 0.45]
+    # A tabletop surrounding the object can pass the area check.
+    max_width_ratio: 0.75

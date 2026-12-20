@@ -1,0 +1,7 @@
+extends: [peg_in_hole_slow_qwen_fast_router_remote, ../../agent/slow/astra, _vlm]
+
+output:
+  render_image: render_image/peg_in_hole_astra_vlm
+
+task:
+  plan_from_prompt: true

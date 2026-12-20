@@ -1,0 +1,73 @@
+extends: [_base, _vlm]
+
+task:
+  name: garbage_sorting
+  plan_from_prompt: false
+
+agents:
+  slow:
+    plan_grounding: scene  # Locate all items and both containers at reset.
+    model:
+      backend: online_vlm
+      api: chat_completions
+      model_env: HINT_SLOW_MODEL
+      base_url_env: HINT_SLOW_BASE_URL
+      api_key_env: HINT_SLOW_API_KEY
+      token_limit_field: max_completion_tokens
+      minimum_completion_tokens: 4096
+      extra_body: {}
+
+subtask:
+  enabled: true
+  pass_to_policy: true
+  inherit_reset_plan: true
+  advance_on_return_to: free_move
+  completion_progress: null
+  completion_frames: 1
+
+stage_source:
+  mode: predict
+
+stage_aware:
+  enabled: true
+  global_render_mode: block_mask
+  seed_transport_from_reset: true
+  stage_stability_frames: 1
+  stage_stability_sec: 0.3
+  transition_rules: []
+
+grounding:
+  reset_detector: dino
+  box_threshold: 0.15
+  text_threshold: 0.12
+  max_box_area_ratio: 0.5
+  wrist_max_box_area_ratio: 0.8
+  keep_top_k: 1
+  reground_on_prompt_change: true
+  invalidate_non_primary_on_lost: true
+  min_mask_area_ratio: 0.002
+  verify_wrist_target: false
+  ground_every_step: false
+
+tracker:
+  backend: sam2_memory
+  memory_frames: 24
+  wrist_seed:
+    box: [0.26, 0.18, 0.74, 0.80]
+    point: [0.53, 0.43]
+    area_ratio: [0.04, 0.45]
+    max_width_ratio: 0.75
+
+deploy:
+  infer_mode: sync
+  img_url: "http://127.0.0.1:8767"
+  track_fps: 30
+  view_map: {}
+
+render:
+  debug_overlay: true
+
+output:
+  root: outputs
+  log_dir: outputs/logs
+  render_image: render_image/garbage_sorting

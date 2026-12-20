@@ -1,0 +1,20 @@
+# Dual Piper, two groups of six joints (rad) and jaw gap (m). Optional efforts in Nm.
+agents:
+  fast:
+    robot:
+      window_fps: 30
+      use_force: true  # Use measured effort when available. State-only windows remain valid.
+      open_width: 0.04
+      closed_width: 0.01
+      # Smaller gaps need both gripping torque and a change of arm pose.
+      min_grasp_width: 0.004
+      thin_grasp_min_effort: 0.075
+      grasp_min_effort: 0.65
+      jaw_speed: 0.02
+      reach_angle: 0.05
+      retreat_angle: 0.4
+      release_delta:
+        release: 0.004
+        release_and_close: 0.002
+        release_and_retreat: 0.008
+        align_and_release: 0.008

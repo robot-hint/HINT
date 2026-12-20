@@ -1,0 +1,89 @@
+# Peg-in-hole color/shape (online predict).
+#
+# task.plan_from_prompt:
+#   true  → use free-text /reset prompt when it names color+shape
+#   false → always use the peg_in_hole defaults below
+
+extends: _base
+
+output:
+  root: outputs
+  log_dir: outputs/logs
+  render_image: render_image/peg_in_hole_walloss
+
+task:
+  name: peg_in_hole
+  plan_from_prompt: false
+  peg_in_hole:
+    selected_block_color: red
+    selected_peg_color: white
+    selected_peg_shape: l shaped
+
+subtask:
+  enabled: true
+  pass_to_policy: true
+  advance_on_return_to: free_move
+  completion_progress: null
+  completion_frames: 1
+
+stage_aware:
+  enabled: true
+  global_render_mode: block_mask
+  free_move_grounding_delay_frames: 1
+  transition_rules: []
+  stage_stability_frames: 1
+  progress_gate:
+    mode: auto
+    start_threshold: 0.3
+    end_threshold: 0.7
+    override_after_frames: 5
+    stages: [free_move]
+  skip_stages: [dexterous_contact]
+
+stage_source:
+  mode: predict
+  predict:
+    checkpoint: /path/to/checkpoints/router/best.pt
+    device: cuda
+    single_frame: true
+
+stages:
+  ids:
+    4:
+      name: dexterous_contact
+      cameras: [left_wrist]
+    5:
+      name: dexterous_contact
+      cameras: [right_wrist]
+
+grounding:
+  dino:
+    config_path: GroundingDINO/groundingdino/config/GroundingDINO_SwinT_OGC.py
+    result_dir: outputs/dino_detect
+  reset_detector: qwen
+  qwen:
+    max_new_tokens: 64
+  box_threshold: 0.22
+  text_threshold: 0.18
+  max_box_area_ratio: 0.5
+  keep_top_k: 1
+  reground_on_prompt_change: true
+  invalidate_non_primary_on_lost: true
+  min_mask_area_ratio: 0.001
+  verify_wrist_target: false
+  ground_every_step: false
+
+tracker:
+  backend: sam2_memory
+  sam2_checkpoint: "/path/to/checkpoints/sam2.1_hiera_large.pt"
+  sam2_model_cfg: "configs/sam2.1/sam2.1_hiera_l.yaml"
+  memory_frames: 24
+
+deploy:
+  infer_mode: sync
+  img_url: "http://127.0.0.1:8767"
+  track_fps: 30
+  view_map: {}
+
+render:
+  debug_overlay: true

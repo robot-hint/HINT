@@ -1,0 +1,59 @@
+# Copy to configs/tasks/<name>.yaml and set task.name in the runtime config.
+# Omitted Fast fields use _defaults.yaml. Keep model paths in configs/agent/.
+name: my_task
+instruction: Put each loose toy in the destination container.
+
+# Short instructions shared by the monitor and the policy.
+policy:
+  pick: "pick up the {label}"
+  place: "place {label} to the {placement}"
+
+# Shared actions live in configs/agent/fast/vlm/monitor.yaml. Override only task-specific fields.
+# Use place_action: insert for insertion. The monitor adds 9=<success>.
+fast:
+  vlm:
+    actions:
+      place:
+        carrying: Carrying a toy with the {side} gripper.
+        progress: 0=just grasped, 3=lifting, 5=carrying, 7=over the container
+        success: released inside
+
+slow:
+  astra:
+    plan: >-
+      Pick each loose toy once from left to right. Use one lowercase noun
+      per toy and "destination container" for the destination.
+    ground: Box the entire toy or the whole container including the rim and sides.
+    review: Verify the toy was released inside the container. Ignore toys already inside.
+
+  qwen:
+    commitment:
+      free: "the {label}"
+      contact: "the {placement}"
+    scene:
+      - key: objects
+        role: movable
+        boxes: all
+        ground_prompt: loose toys on the table
+        recognize_crop: true
+      - key: destination_container
+        role: placement
+        ground_prompt: the destination container
+        recognize_crop: false
+    recognition:
+      crop: |
+        Identify the toy in this crop. Use a short lowercase name.
+        Return JSON only {"label": "<name>", "category": "toy"}
+      crop_parser: label_category_json
+      crop_classify: category
+    classify:
+      category:
+        labels: [toy]
+        aliases:
+          toy: [toy, toys]
+
+context:
+  source: detected
+  order: left_to_right
+  place_by:
+    toy: destination_container

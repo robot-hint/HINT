@@ -1,0 +1,5 @@
+# Astra reads the episode instruction during export. Fast proposals run locally.
+extends: [classify_slow_astra_fast_router, ../agent/fast/vlm/inference]
+
+stages:
+  column: stage_id_fast_vlm

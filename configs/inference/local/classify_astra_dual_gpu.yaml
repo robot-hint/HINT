@@ -1,0 +1,24 @@
+extends: classify_slow_astra_fast_vlm_continuous_local
+
+# On loss, check all views, then run the current subtask without overlays
+# between attempts. Keep verifying placements before advancing the plan.
+closed_loop:
+  multiview_recovery: true
+  raw_retry_sec: 3.0
+
+# Keep SAM 2 on the default CUDA device for its native tracking kernels.
+# With this ordering, physical GPU 1 hosts SAM 2 and GPU 0 hosts Fast.
+deploy:
+  cuda_visible_devices: "1,0"
+
+agents:
+  fast:
+    model:
+      device: cuda:1
+
+tracker:
+  device: cuda:0
+
+profiling:
+  # Keep wall-clock statistics without synchronizing other streams.
+  cuda_sync: false

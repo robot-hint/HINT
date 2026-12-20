@@ -1,0 +1,10 @@
+extends: ../agent/fast/vlm/monitor
+
+# Fallback phrases when Qwen has no specific target yet.
+slow:
+  qwen:
+    stage_targets:
+      free_move: the target object
+      pre_contact: the object to grasp
+      dexterous_contact: the contact target
+      transport_contact: the placement target

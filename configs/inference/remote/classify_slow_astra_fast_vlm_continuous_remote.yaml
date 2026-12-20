@@ -1,0 +1,1 @@
+extends: [classify_slow_astra_fast_vlm_remote, ../../agent/slow/closed_loop]

@@ -1,0 +1,25 @@
+extends: ../../../robots/piper
+
+agents:
+  fast:
+    backend: vlm
+    subtask_type: pick_place
+    prompt: history
+    # New camera and completion candidates need consecutive observations.
+    stability_frames: 2
+    stability_sec: 0.075
+    max_gap_sec: 0.5
+    global_side: 384
+    wrist_side: 160
+    # Minimum current VLM score with compatible or supporting robot evidence.
+    completion_progress:
+      visual: 0.8
+      supported: 0.5
+    # Minimum posterior for a single-token visual verdict.
+    visual_confidence: 0.6
+    wrist_confidence: 0.95
+    alignment_confidence: 0.75
+    model:
+      backend: local
+      model_path: /path/to/checkpoints/Qwen3-VL-2B-Instruct
+      model_class: auto

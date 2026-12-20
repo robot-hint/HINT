@@ -1,0 +1,5 @@
+# Generate Fast VLM proposals first, then pass their directory via --stage-root.
+extends: [letter_slow_qwen_fast_router, ../agent/fast/vlm/inference, ../agent/slow/qwen]
+
+stages:
+  column: stage_id_fast_vlm

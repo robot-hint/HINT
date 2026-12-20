@@ -1,0 +1,60 @@
+# Shared defaults for offline dataset preparation.
+
+task:
+  semantic_intent_injection: both
+  model_input_resolution: [224, 224]
+  output_resolution: [224, 224]
+
+stages:
+  column: stage_id_gt
+  default_id: 1
+  ids:
+    1:
+      name: free_move
+      cameras: [global]
+    2:
+      name: pre_contact
+      cameras: [left_wrist]
+    3:
+      name: pre_contact
+      cameras: [right_wrist]
+    4:
+      name: dexterous_contact
+      cameras: [left_wrist]
+    5:
+      name: dexterous_contact
+      cameras: [right_wrist]
+    6:
+      name: transport_contact
+      cameras: [global]
+
+dataset:
+  # Output parquet columns; match PiperDataConfig.semantic_grounding_keys.
+  semantic_grounding_columns:
+    global: global_semantic_grounding
+    left_wrist: left_wrist_semantic_grounding
+    right_wrist: right_wrist_semantic_grounding
+
+cameras:
+  global: images.global
+  left_wrist: images.left_wrist
+  right_wrist: images.right_wrist
+
+grounding:
+  qwen:
+    max_new_tokens: 64
+    output_mode: json
+  dino:
+    checkpoint: /path/to/checkpoints/groundingdino_swint_ogc.pth
+
+tracker:
+  sam2_checkpoint: "/path/to/checkpoints/sam2.1_hiera_small.pt"
+  sam2_model_cfg: "configs/sam2.1/sam2.1_hiera_s.yaml"
+  device: cuda
+
+render:
+  enabled: true
+  color: [0, 220, 120]
+  alpha: 0.32
+  outline_color: [255, 255, 255]
+  outline_width: 3
