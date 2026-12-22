@@ -203,16 +203,16 @@ Third-party components keep their original licenses (OpenPI, SAM 2, Grounding DI
 
 ## 📚 Citation
 
-The following BibTeX entry refers to the original arXiv preprint.
+If you find HINT useful, please cite:
 
 ```bibtex
-@misc{mei2026hinthumanintentinceptionlonghorizon,
-  title={HINT: Human-Intent Inception for Agentic Robot Manipulation},
-  author={Mingyu Mei and Haojie Xu and Shihao Jin and Zibo Dai and Qihao Cheng and Zhengrui Lv and Hongjie Fang and Shirun Tang and Guang Chen and Xinyue Zhao and Huiliang Shen and Zaixing He},
-  year={2026},
-  eprint={2609.02653},
-  archivePrefix={arXiv},
-  primaryClass={cs.RO},
-  url={https://arxiv.org/abs/2609.02653},
+@misc{mei2026hintefficientagentpolicycoordination,
+      title={HINT: Efficient Agent-Policy Coordination with Grounded Intent Steering for Robotic Manipulation}, 
+      author={Mingyu Mei and Haojie Xu and Hongjie Fang and Shihao Jin and Zibo Dai and Qihao Cheng and Zhengrui Lv and Shirun Tang and Ding Pan and Guang Chen and Xinyue Zhao and Huiliang Shen and Cewu Lu and Zaixing He},
+      year={2026},
+      eprint={2609.02653},
+      archivePrefix={arXiv},
+      primaryClass={cs.RO},
+      url={https://arxiv.org/abs/2609.02653}, 
 }
 ```
